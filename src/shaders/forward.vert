@@ -18,14 +18,14 @@ out vec2 tf_segment_start;
 out vec2 tf_segment_end;
 out vec3 tf_color;
 
-uniform uint u_sample_index;
+uniform uint u_segment_index;
 
 
 void main()
 {
     gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
 
-    uint rng_state = hash(uint(gl_VertexID)) ^ hash(u_sample_index);
+    uint rng_state = hash(uint(gl_VertexID)) ^ hash(u_segment_index);
     
     vec2 origin;
     vec2 direction;

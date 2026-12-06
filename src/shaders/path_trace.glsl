@@ -64,9 +64,9 @@ layout(std140) uniform Lines { Line lines[MAX_LINES]; };
 layout(std140) uniform Arcs { Arc arcs[MAX_ARCS]; };
 layout(std140) uniform Parabolas { Parabola parabolas[MAX_PARABOLAS]; };
 
-uniform uint num_lines;
-uniform uint num_arcs;
-uniform uint num_parabolas;
+uniform uint u_num_lines;
+uniform uint u_num_arcs;
+uniform uint u_num_parabolas;
 
 
 
@@ -335,7 +335,7 @@ bool intersect(vec2 origin, vec2 direction, out float t, out vec2 local, out uin
 
     uint parity;
 
-    for (uint i = 0u; i < num_lines; ++i)
+    for (uint i = 0u; i < u_num_lines; ++i)
     {
         Line line = lines[i];
         if (intersect_line(origin, direction, line, t, local, parity))
@@ -346,7 +346,7 @@ bool intersect(vec2 origin, vec2 direction, out float t, out vec2 local, out uin
         if (line.volume_in_id != INVALID_ID) volume_mask ^= parity << line.volume_in_id;
         if (line.volume_out_id != INVALID_ID) volume_mask ^= parity << line.volume_out_id;
     }
-    for (uint i = 0u; i < num_arcs; ++i)
+    for (uint i = 0u; i < u_num_arcs; ++i)
     {
         Arc arc = arcs[i];
         if (intersect_arc(origin, direction, arc, t, local, parity))
@@ -357,7 +357,7 @@ bool intersect(vec2 origin, vec2 direction, out float t, out vec2 local, out uin
         if (arc.volume_in_id != INVALID_ID) volume_mask ^= parity << arc.volume_in_id;
         if (arc.volume_out_id != INVALID_ID) volume_mask ^= parity << arc.volume_out_id;
     }
-    for (uint i = 0u; i < num_parabolas; ++i)
+    for (uint i = 0u; i < u_num_parabolas; ++i)
     {
         Parabola parabola = parabolas[i];
         if (intersect_parabola(origin, direction, parabola, t, local, parity))

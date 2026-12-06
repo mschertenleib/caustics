@@ -46,14 +46,13 @@
 namespace
 {
 
-constexpr std::uint32_t num_paths {4096 * 128}; // FIXME
-
 constexpr std::size_t max_surfaces {256};
 constexpr std::size_t max_volumes {32};
 constexpr std::size_t max_lines {256};
 constexpr std::size_t max_arcs {256};
 constexpr std::size_t max_parabolas {256};
 constexpr std::size_t max_ubo_size {16'384};
+constexpr std::size_t max_parallel_segments {512 * 1024};
 
 static_assert(max_surfaces * sizeof(Surface) <= max_ubo_size);
 static_assert(max_volumes * sizeof(Volume) <= max_ubo_size);
@@ -61,96 +60,94 @@ static_assert(max_lines * sizeof(Line) <= max_ubo_size);
 static_assert(max_arcs * sizeof(Arc) <= max_ubo_size);
 static_assert(max_parabolas * sizeof(Parabola) <= max_ubo_size);
 
-#define ENUMERATE_GL_FUNCTIONS_COMMON(F)                                       \
-    F(PFNGLENABLEPROC, glEnable);                                              \
-    F(PFNGLDISABLEPROC, glDisable);                                            \
-    F(PFNGLCREATESHADERPROC, glCreateShader);                                  \
-    F(PFNGLDELETESHADERPROC, glDeleteShader);                                  \
-    F(PFNGLSHADERSOURCEPROC, glShaderSource);                                  \
-    F(PFNGLCOMPILESHADERPROC, glCompileShader);                                \
-    F(PFNGLGETSHADERIVPROC, glGetShaderiv);                                    \
-    F(PFNGLGETSHADERINFOLOGPROC, glGetShaderInfoLog);                          \
-    F(PFNGLATTACHSHADERPROC, glAttachShader);                                  \
-    F(PFNGLCREATEPROGRAMPROC, glCreateProgram);                                \
-    F(PFNGLDELETEPROGRAMPROC, glDeleteProgram);                                \
-    F(PFNGLLINKPROGRAMPROC, glLinkProgram);                                    \
-    F(PFNGLGETPROGRAMIVPROC, glGetProgramiv);                                  \
-    F(PFNGLGETPROGRAMINFOLOGPROC, glGetProgramInfoLog);                        \
-    F(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation);                      \
-    F(PFNGLGETUNIFORMBLOCKINDEXPROC, glGetUniformBlockIndex);                  \
-    F(PFNGLUNIFORM1IPROC, glUniform1i);                                        \
-    F(PFNGLUNIFORM1UIPROC, glUniform1ui);                                      \
-    F(PFNGLUNIFORM2UIPROC, glUniform2ui);                                      \
-    F(PFNGLUNIFORM1FPROC, glUniform1f);                                        \
-    F(PFNGLUNIFORM2FPROC, glUniform2f);                                        \
-    F(PFNGLGENTEXTURESPROC, glGenTextures);                                    \
-    F(PFNGLDELETETEXTURESPROC, glDeleteTextures);                              \
-    F(PFNGLBINDTEXTUREPROC, glBindTexture);                                    \
-    F(PFNGLTEXPARAMETERIPROC, glTexParameteri);                                \
-    F(PFNGLTEXIMAGE2DPROC, glTexImage2D);                                      \
-    F(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers);                            \
-    F(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers);                      \
-    F(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer);                            \
-    F(PFNGLFRAMEBUFFERTEXTURE2DPROC, glFramebufferTexture2D);                  \
-    F(PFNGLCHECKFRAMEBUFFERSTATUSPROC, glCheckFramebufferStatus);              \
-    F(PFNGLGENBUFFERSPROC, glGenBuffers);                                      \
-    F(PFNGLDELETEBUFFERSPROC, glDeleteBuffers);                                \
-    F(PFNGLBINDBUFFERPROC, glBindBuffer);                                      \
-    F(PFNGLBUFFERDATAPROC, glBufferData);                                      \
-    F(PFNGLBINDBUFFERBASEPROC, glBindBufferBase);                              \
-    F(PFNGLBUFFERSUBDATAPROC, glBufferSubData);                                \
-    F(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays);                            \
-    F(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays);                      \
-    F(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray);                            \
-    F(PFNGLUNIFORMBLOCKBINDINGPROC, glUniformBlockBinding);                    \
-    F(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer);                    \
-    F(PFNGLVERTEXATTRIBIPOINTERPROC, glVertexAttribIPointer);                  \
-    F(PFNGLVERTEXATTRIBDIVISORPROC, glVertexAttribDivisor);                    \
-    F(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray);            \
-    F(PFNGLTRANSFORMFEEDBACKVARYINGSPROC, glTransformFeedbackVaryings);        \
-    F(PFNGLGENTRANSFORMFEEDBACKSPROC, glGenTransformFeedbacks);                \
-    F(PFNGLDELETETRANSFORMFEEDBACKSPROC, glDeleteTransformFeedbacks);          \
-    F(PFNGLBINDTRANSFORMFEEDBACKPROC, glBindTransformFeedback);                \
-    F(PFNGLBEGINTRANSFORMFEEDBACKPROC, glBeginTransformFeedback);              \
-    F(PFNGLENDTRANSFORMFEEDBACKPROC, glEndTransformFeedback);                  \
-    F(PFNGLDRAWELEMENTSPROC, glDrawElements);                                  \
-    F(PFNGLDRAWARRAYSPROC, glDrawArrays);                                      \
-    F(PFNGLDRAWARRAYSINSTANCEDPROC, glDrawArraysInstanced);                    \
-    F(PFNGLUSEPROGRAMPROC, glUseProgram);                                      \
-    F(PFNGLVIEWPORTPROC, glViewport);                                          \
-    F(PFNGLCLEARCOLORPROC, glClearColor);                                      \
-    F(PFNGLCLEARPROC, glClear);                                                \
-    F(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer);                            \
-    F(PFNGLGETINTEGERVPROC, glGetIntegerv);                                    \
-    F(PFNGLGETSTRINGIPROC, glGetStringi);                                      \
-    F(PFNGLFINISHPROC, glFinish);                                              \
-    F(PFNGLBLENDEQUATIONPROC, glBlendEquation);                                \
-    F(PFNGLBLENDFUNCPROC, glBlendFunc);                                        \
-    F(PFNGLBLENDCOLORPROC, glBlendColor);                                      \
-    F(PFNGLACTIVETEXTUREPROC, glActiveTexture);                                \
-    F(PFNGLGETSTRINGPROC, glGetString);                                        \
-    F(PFNGLREADPIXELSPROC, glReadPixels);
+#define ENUMERATE_GL_FUNCTIONS_COMMON(X)                                       \
+    X(PFNGLENABLEPROC, glEnable)                                               \
+    X(PFNGLDISABLEPROC, glDisable)                                             \
+    X(PFNGLCREATESHADERPROC, glCreateShader)                                   \
+    X(PFNGLDELETESHADERPROC, glDeleteShader)                                   \
+    X(PFNGLSHADERSOURCEPROC, glShaderSource)                                   \
+    X(PFNGLCOMPILESHADERPROC, glCompileShader)                                 \
+    X(PFNGLGETSHADERIVPROC, glGetShaderiv)                                     \
+    X(PFNGLGETSHADERINFOLOGPROC, glGetShaderInfoLog)                           \
+    X(PFNGLATTACHSHADERPROC, glAttachShader)                                   \
+    X(PFNGLCREATEPROGRAMPROC, glCreateProgram)                                 \
+    X(PFNGLDELETEPROGRAMPROC, glDeleteProgram)                                 \
+    X(PFNGLLINKPROGRAMPROC, glLinkProgram)                                     \
+    X(PFNGLGETPROGRAMIVPROC, glGetProgramiv)                                   \
+    X(PFNGLGETPROGRAMINFOLOGPROC, glGetProgramInfoLog)                         \
+    X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation)                       \
+    X(PFNGLGETUNIFORMBLOCKINDEXPROC, glGetUniformBlockIndex)                   \
+    X(PFNGLUNIFORM1IPROC, glUniform1i)                                         \
+    X(PFNGLUNIFORM1UIPROC, glUniform1ui)                                       \
+    X(PFNGLUNIFORM2UIPROC, glUniform2ui)                                       \
+    X(PFNGLUNIFORM1FPROC, glUniform1f)                                         \
+    X(PFNGLUNIFORM2FPROC, glUniform2f)                                         \
+    X(PFNGLGENTEXTURESPROC, glGenTextures)                                     \
+    X(PFNGLDELETETEXTURESPROC, glDeleteTextures)                               \
+    X(PFNGLBINDTEXTUREPROC, glBindTexture)                                     \
+    X(PFNGLTEXPARAMETERIPROC, glTexParameteri)                                 \
+    X(PFNGLTEXIMAGE2DPROC, glTexImage2D)                                       \
+    X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers)                             \
+    X(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers)                       \
+    X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer)                             \
+    X(PFNGLFRAMEBUFFERTEXTURE2DPROC, glFramebufferTexture2D)                   \
+    X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, glCheckFramebufferStatus)               \
+    X(PFNGLGENBUFFERSPROC, glGenBuffers)                                       \
+    X(PFNGLDELETEBUFFERSPROC, glDeleteBuffers)                                 \
+    X(PFNGLBINDBUFFERPROC, glBindBuffer)                                       \
+    X(PFNGLBUFFERDATAPROC, glBufferData)                                       \
+    X(PFNGLBINDBUFFERBASEPROC, glBindBufferBase)                               \
+    X(PFNGLBUFFERSUBDATAPROC, glBufferSubData)                                 \
+    X(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays)                             \
+    X(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays)                       \
+    X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray)                             \
+    X(PFNGLUNIFORMBLOCKBINDINGPROC, glUniformBlockBinding)                     \
+    X(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer)                     \
+    X(PFNGLVERTEXATTRIBIPOINTERPROC, glVertexAttribIPointer)                   \
+    X(PFNGLVERTEXATTRIBDIVISORPROC, glVertexAttribDivisor)                     \
+    X(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray)             \
+    X(PFNGLTRANSFORMFEEDBACKVARYINGSPROC, glTransformFeedbackVaryings)         \
+    X(PFNGLGENTRANSFORMFEEDBACKSPROC, glGenTransformFeedbacks)                 \
+    X(PFNGLDELETETRANSFORMFEEDBACKSPROC, glDeleteTransformFeedbacks)           \
+    X(PFNGLBINDTRANSFORMFEEDBACKPROC, glBindTransformFeedback)                 \
+    X(PFNGLBEGINTRANSFORMFEEDBACKPROC, glBeginTransformFeedback)               \
+    X(PFNGLENDTRANSFORMFEEDBACKPROC, glEndTransformFeedback)                   \
+    X(PFNGLDRAWELEMENTSPROC, glDrawElements)                                   \
+    X(PFNGLDRAWARRAYSPROC, glDrawArrays)                                       \
+    X(PFNGLDRAWARRAYSINSTANCEDPROC, glDrawArraysInstanced)                     \
+    X(PFNGLUSEPROGRAMPROC, glUseProgram)                                       \
+    X(PFNGLVIEWPORTPROC, glViewport)                                           \
+    X(PFNGLCLEARCOLORPROC, glClearColor)                                       \
+    X(PFNGLCLEARPROC, glClear)                                                 \
+    X(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer)                             \
+    X(PFNGLGETINTEGERVPROC, glGetIntegerv)                                     \
+    X(PFNGLGETSTRINGIPROC, glGetStringi)                                       \
+    X(PFNGLFINISHPROC, glFinish)                                               \
+    X(PFNGLBLENDEQUATIONPROC, glBlendEquation)                                 \
+    X(PFNGLBLENDFUNCPROC, glBlendFunc)                                         \
+    X(PFNGLBLENDCOLORPROC, glBlendColor)                                       \
+    X(PFNGLACTIVETEXTUREPROC, glActiveTexture)                                 \
+    X(PFNGLGETSTRINGPROC, glGetString)                                         \
+    X(PFNGLREADPIXELSPROC, glReadPixels)
 
-#define ENUMERATE_GL_FUNCTIONS_430(F)                                          \
-    F(PFNGLDEBUGMESSAGECALLBACKPROC, glDebugMessageCallback);                  \
-    F(PFNGLGENQUERIESPROC, glGenQueries);                                      \
-    F(PFNGLDELETEQUERIESPROC, glDeleteQueries);                                \
-    F(PFNGLQUERYCOUNTERPROC, glQueryCounter);                                  \
-    F(PFNGLGETQUERYOBJECTUI64VPROC, glGetQueryObjectui64v);                    \
-    F(PFNGLGETBUFFERSUBDATAPROC, glGetBufferSubData);
+#define ENUMERATE_GL_FUNCTIONS_430(X)                                          \
+    X(PFNGLDEBUGMESSAGECALLBACKPROC, glDebugMessageCallback)                   \
+    X(PFNGLGENQUERIESPROC, glGenQueries)                                       \
+    X(PFNGLDELETEQUERIESPROC, glDeleteQueries)                                 \
+    X(PFNGLQUERYCOUNTERPROC, glQueryCounter)                                   \
+    X(PFNGLGETQUERYOBJECTUI64VPROC, glGetQueryObjectui64v)                     \
+    X(PFNGLGETBUFFERSUBDATAPROC, glGetBufferSubData)
 
 #ifndef __EMSCRIPTEN__
-#define ENUMERATE_GL_FUNCTIONS(F)                                              \
-    ENUMERATE_GL_FUNCTIONS_COMMON(F) ENUMERATE_GL_FUNCTIONS_430(F)
+#define ENUMERATE_GL_FUNCTIONS(X)                                              \
+    ENUMERATE_GL_FUNCTIONS_COMMON(X) ENUMERATE_GL_FUNCTIONS_430(X)
 #else
-#define ENUMERATE_GL_FUNCTIONS(F) ENUMERATE_GL_FUNCTIONS_COMMON(F)
+#define ENUMERATE_GL_FUNCTIONS(X) ENUMERATE_GL_FUNCTIONS_COMMON(X)
 #endif
 
-// clang-format off
-#define DECLARE_GL_FUNCTION(type, name) type name {nullptr}
-// clang-format on
-
+#define DECLARE_GL_FUNCTION(type, name) type name {nullptr};
 ENUMERATE_GL_FUNCTIONS(DECLARE_GL_FUNCTION)
+#undef DECLARE_GL_FUNCTION
 
 struct GLFW_deleter
 {
@@ -293,6 +290,54 @@ struct Path_record
     vec3 color;
 };
 
+struct Path_tracer_state
+{
+    Unique_handle<GLuint, GL_deleter> trace_program;
+    GLint loc_num_lines;
+    GLint loc_num_arcs;
+    GLint loc_num_parabolas;
+    GLint loc_segment_index;
+
+    Unique_handle<GLuint, GL_deleter> segment_program;
+    GLint loc_view_position;
+    GLint loc_view_size;
+    GLint loc_viewport_size;
+
+    Unique_handle<GLuint, GL_array_deleter> transform_feedback;
+    std::array<Unique_handle<GLuint, GL_array_deleter>, 2> tf_buffers;
+    std::array<Unique_handle<GLuint, GL_array_deleter>, 2> trace_vaos;
+    std::array<Unique_handle<GLuint, GL_array_deleter>, 2> segment_vaos;
+
+    Unique_handle<GLuint, GL_array_deleter> empty_vao;
+    Unique_handle<GLuint, GL_deleter> post_program;
+    GLint loc_exposure;
+    GLint loc_num_samples;
+
+    Unique_handle<GLuint, GL_array_deleter> surfaces_ubo;
+    Unique_handle<GLuint, GL_array_deleter> volumes_ubo;
+    Unique_handle<GLuint, GL_array_deleter> lines_ubo;
+    Unique_handle<GLuint, GL_array_deleter> arcs_ubo;
+    Unique_handle<GLuint, GL_array_deleter> parabolas_ubo;
+    bool surfaces_changed;
+    bool volumes_changed;
+    bool lines_changed;
+    bool arcs_changed;
+    bool parabolas_changed;
+
+    GLsizei image_width;
+    GLsizei image_height;
+    Unique_handle<GLuint, GL_array_deleter> accumulation_image;
+    Unique_handle<GLuint, GL_array_deleter> target_image;
+    Unique_handle<GLuint, GL_array_deleter> accumulation_fbo;
+    Unique_handle<GLuint, GL_array_deleter> target_fbo;
+
+    Scene scene;
+
+    std::uint32_t tf_index;
+    std::uint32_t segment_index;
+    float exposure;
+};
+
 struct Application_state
 {
     Unique_handle<bool, GLFW_deleter> glfw_context;
@@ -303,49 +348,13 @@ struct Application_state
     Window_state window_state; // FIXME
     bool auto_workload;        // FIXME
 
-    // Forward tracing
-    Unique_handle<GLuint, GL_deleter> forward_trace_program;
-    GLint loc_forward_num_lines;
-    GLint loc_forward_num_arcs;
-    GLint loc_forward_num_parabolas;
-    GLint loc_forward_sample_index;
-    Unique_handle<GLuint, GL_deleter> forward_segment_program;
-    GLint loc_view_position_segment;
-    GLint loc_view_size_segment;
-    GLint loc_viewport_size_segment;
-    Unique_handle<GLuint, GL_array_deleter> transform_feedback;
-    std::array<Unique_handle<GLuint, GL_array_deleter>, 2> tf_buffers;
-    std::array<Unique_handle<GLuint, GL_array_deleter>, 2> trace_vaos;
-    std::array<Unique_handle<GLuint, GL_array_deleter>, 2> segment_vaos;
+    Path_tracer_state path_tracer;
 
-    Unique_handle<GLuint, GL_array_deleter> empty_vao;
-    Unique_handle<GLuint, GL_deleter> trace_program;
-    GLint loc_num_lines;
-    GLint loc_num_arcs;
-    GLint loc_num_parabolas;
-    GLint loc_image_size;
-    GLint loc_sample_index;
-    GLint loc_samples_per_frame;
-    GLint loc_view_position;
-    GLint loc_view_size;
-    Unique_handle<GLuint, GL_deleter> post_program;
-    GLint loc_exposure;
 #ifndef __EMSCRIPTEN__
     Unique_handle<GLuint, GL_array_deleter> query_start;
     Unique_handle<GLuint, GL_array_deleter> query_end;
 #endif
-    Unique_handle<GLuint, GL_array_deleter> surfaces_ubo;
-    Unique_handle<GLuint, GL_array_deleter> volumes_ubo;
-    Unique_handle<GLuint, GL_array_deleter> lines_ubo;
-    Unique_handle<GLuint, GL_array_deleter> arcs_ubo;
-    Unique_handle<GLuint, GL_array_deleter> parabolas_ubo;
-    int texture_width;
-    int texture_height;
-    Scene scene;
-    Unique_handle<GLuint, GL_array_deleter> accumulation_texture;
-    Unique_handle<GLuint, GL_array_deleter> target_texture;
-    Unique_handle<GLuint, GL_array_deleter> float_fbo;
-    Unique_handle<GLuint, GL_array_deleter> fbo;
+
     float thickness; // In fraction of the view height // FIXME
     Raster_geometry raster_geometry;
     Unique_handle<GLuint, GL_array_deleter> vao;
@@ -373,7 +382,6 @@ struct Application_state
     bool draw_geometry;
     float drag_source_mouse_x;
     float drag_source_mouse_y;
-    float exposure;
 };
 
 template <std::invocable C, std::invocable<GLuint> D>
@@ -440,7 +448,7 @@ void load_gl_functions()
 {
 #define LOAD_GL_FUNCTION(type, name)                                           \
     name = reinterpret_cast<type>(glfwGetProcAddress(#name));                  \
-    assert(name != nullptr)
+    assert(name != nullptr);
 
     ENUMERATE_GL_FUNCTIONS(LOAD_GL_FUNCTION)
 
@@ -488,19 +496,27 @@ void check_required_extensions()
 }
 #endif
 
-[[nodiscard]] std::string read_file(const char *file_name)
+[[nodiscard]] std::string read_file(const char *path)
 {
-    std::ifstream file(file_name);
-    if (!file.is_open())
+    std::ifstream file(path);
+    if (!file)
     {
-        std::ostringstream oss;
-        oss << "Failed to open file \"" << file_name << '\"';
-        throw std::runtime_error(oss.str());
+        throw std::runtime_error(
+            std::format("Failed to open file \"{}\"", path));
     }
 
-    std::ostringstream oss;
-    oss << file.rdbuf();
-    return oss.str();
+    const auto file_size = std::filesystem::file_size(path);
+
+    std::string result;
+    result.resize_and_overwrite(
+        file_size,
+        [&file](char *buf, std::size_t buf_size)
+        {
+            file.read(buf, static_cast<std::streamsize>(buf_size));
+            return file.gcount();
+        });
+
+    return result;
 }
 
 [[nodiscard]] constexpr Viewport centered_viewport(int src_width,
@@ -660,7 +676,7 @@ void check_required_extensions()
     return create_program_object(vertex_shader.get(), fragment_shader.get());
 }
 
-[[nodiscard]] auto create_accumulation_texture(GLsizei width, GLsizei height)
+[[nodiscard]] auto create_accumulation_image(GLsizei width, GLsizei height)
 {
     auto texture = create_gl_object(glGenTextures, glDeleteTextures);
 
@@ -683,7 +699,7 @@ void check_required_extensions()
     return texture;
 }
 
-[[nodiscard]] auto create_target_texture(GLsizei width, GLsizei height)
+[[nodiscard]] auto create_target_image(GLsizei width, GLsizei height)
 {
     auto texture = create_gl_object(glGenTextures, glDeleteTextures);
 
@@ -945,41 +961,35 @@ void main() {
     return program;
 }
 
-[[nodiscard]] auto create_forward_trace_resources(std::uint32_t num_paths)
+void create_transform_feedback_resources(Path_tracer_state &pt)
 {
-    std::array tf_buffers {create_gl_object(glGenBuffers, glDeleteBuffers),
-                           create_gl_object(glGenBuffers, glDeleteBuffers)};
+    pt.transform_feedback =
+        create_gl_object(glGenTransformFeedbacks, glDeleteTransformFeedbacks);
 
-    {
-        // We initially need alive=false and well-defined default values
-        std::vector<Path_record> initial_records(num_paths);
+    pt.tf_buffers = {create_gl_object(glGenBuffers, glDeleteBuffers),
+                     create_gl_object(glGenBuffers, glDeleteBuffers)};
 
-        const auto buffer_size =
-            static_cast<GLsizeiptr>(num_paths * sizeof(Path_record));
+    const auto buffer_size =
+        static_cast<GLsizeiptr>(max_parallel_segments * sizeof(Path_record));
 
-        glBindBuffer(GL_ARRAY_BUFFER, tf_buffers[0].get());
-        glBufferData(GL_ARRAY_BUFFER,
-                     buffer_size,
-                     initial_records.data(),
-                     GL_DYNAMIC_COPY);
+    std::vector<Path_record> initial_records(max_parallel_segments);
+    glBindBuffer(GL_ARRAY_BUFFER, pt.tf_buffers[0].get());
+    glBufferData(
+        GL_ARRAY_BUFFER, buffer_size, initial_records.data(), GL_DYNAMIC_COPY);
 
-        glBindBuffer(GL_ARRAY_BUFFER, tf_buffers[1].get());
-        glBufferData(GL_ARRAY_BUFFER, buffer_size, nullptr, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_ARRAY_BUFFER, pt.tf_buffers[1].get());
+    glBufferData(GL_ARRAY_BUFFER, buffer_size, nullptr, GL_DYNAMIC_COPY);
 
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
-    }
-
-    std::array trace_vaos {
-        create_gl_object(glGenVertexArrays, glDeleteVertexArrays),
-        create_gl_object(glGenVertexArrays, glDeleteVertexArrays)};
-    std::array segment_vaos {
+    pt.trace_vaos = {create_gl_object(glGenVertexArrays, glDeleteVertexArrays),
+                     create_gl_object(glGenVertexArrays, glDeleteVertexArrays)};
+    pt.segment_vaos = {
         create_gl_object(glGenVertexArrays, glDeleteVertexArrays),
         create_gl_object(glGenVertexArrays, glDeleteVertexArrays)};
 
     for (std::size_t i {0}; i < 2; ++i)
     {
-        glBindVertexArray(trace_vaos[i].get());
-        glBindBuffer(GL_ARRAY_BUFFER, tf_buffers[i].get());
+        glBindVertexArray(pt.trace_vaos[i].get());
+        glBindBuffer(GL_ARRAY_BUFFER, pt.tf_buffers[i].get());
 
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(
@@ -1029,7 +1039,7 @@ void main() {
             sizeof(Path_record),
             reinterpret_cast<const void *>(offsetof(Path_record, alive)));
 
-        glBindVertexArray(segment_vaos[i].get());
+        glBindVertexArray(pt.segment_vaos[i].get());
 
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0,
@@ -1062,10 +1072,6 @@ void main() {
 
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-    // FIXME
-    return std::tuple {
-        std::move(tf_buffers), std::move(trace_vaos), std::move(segment_vaos)};
 }
 
 #ifdef __EMSCRIPTEN__
@@ -1419,6 +1425,235 @@ void create_vertex_and_index_data(Raster_geometry &geometry,
         geometry.indices.size() - geometry.parabola_indices_offset;
 }
 
+void init_path_tracer(Path_tracer_state &pt, const char *glsl_version)
+{
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    pt.trace_program = create_forward_trace_program(glsl_version);
+    pt.loc_num_lines =
+        glGetUniformLocation(pt.trace_program.get(), "u_num_lines");
+    pt.loc_num_arcs =
+        glGetUniformLocation(pt.trace_program.get(), "u_num_arcs");
+    pt.loc_num_parabolas =
+        glGetUniformLocation(pt.trace_program.get(), "u_num_parabolas");
+    pt.loc_segment_index =
+        glGetUniformLocation(pt.trace_program.get(), "u_segment_index");
+
+    pt.segment_program = create_program(glsl_version,
+                                        "shaders/rasterize_segment.vert",
+                                        "shaders/rasterize_segment.frag");
+    pt.loc_view_position =
+        glGetUniformLocation(pt.segment_program.get(), "u_view_position");
+    pt.loc_view_size =
+        glGetUniformLocation(pt.segment_program.get(), "u_view_size");
+    pt.loc_viewport_size =
+        glGetUniformLocation(pt.segment_program.get(), "u_viewport_size");
+
+    create_transform_feedback_resources(pt);
+
+    pt.empty_vao = create_gl_object(glGenVertexArrays, glDeleteVertexArrays);
+    pt.post_program = create_program(
+        glsl_version, "shaders/fullscreen.vert", "shaders/post.frag");
+    pt.loc_exposure = glGetUniformLocation(pt.post_program.get(), "u_exposure");
+    pt.loc_num_samples =
+        glGetUniformLocation(pt.post_program.get(), "u_num_samples");
+    glUseProgram(pt.post_program.get());
+    glUniform1i(
+        glGetUniformLocation(pt.post_program.get(), "accumulation_image"), 0);
+
+    pt.surfaces_ubo = create_uniform_buffer(max_surfaces * sizeof(Surface));
+    pt.volumes_ubo = create_uniform_buffer(max_volumes * sizeof(Volume));
+    pt.lines_ubo = create_uniform_buffer(max_lines * sizeof(Line));
+    pt.arcs_ubo = create_uniform_buffer(max_arcs * sizeof(Arc));
+    pt.parabolas_ubo = create_uniform_buffer(max_parabolas * sizeof(Parabola));
+
+    const auto bind_ubo = [program = pt.trace_program.get()](
+                              GLuint ubo, const char *name, GLuint binding)
+    {
+        const auto block_index = glGetUniformBlockIndex(program, name);
+        glUniformBlockBinding(program, block_index, binding);
+        glBindBufferBase(GL_UNIFORM_BUFFER, binding, ubo);
+    };
+    bind_ubo(pt.surfaces_ubo.get(), "Surfaces", 1);
+    bind_ubo(pt.volumes_ubo.get(), "Volumes", 2);
+    bind_ubo(pt.lines_ubo.get(), "Lines", 3);
+    bind_ubo(pt.arcs_ubo.get(), "Arcs", 4);
+    bind_ubo(pt.parabolas_ubo.get(), "Parabolas", 5);
+
+    pt.image_width = 320;
+    pt.image_height = 240;
+    pt.accumulation_image =
+        create_accumulation_image(pt.image_width, pt.image_height);
+    pt.target_image = create_target_image(pt.image_width, pt.image_height);
+    pt.accumulation_fbo = create_framebuffer(pt.accumulation_image.get());
+    pt.target_fbo = create_framebuffer(pt.target_image.get());
+}
+
+void scene_changed(Path_tracer_state &pt)
+{
+    pt.surfaces_changed = true;
+    pt.volumes_changed = true;
+    pt.lines_changed = true;
+    pt.arcs_changed = true;
+    pt.parabolas_changed = true;
+}
+
+void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
+{
+    const auto clear_image = pt.surfaces_changed || pt.volumes_changed ||
+                             pt.lines_changed || pt.arcs_changed ||
+                             pt.parabolas_changed;
+
+    if (pt.surfaces_changed)
+    {
+        upload_uniform_buffer(pt.surfaces_ubo.get(), pt.scene.surfaces);
+        pt.surfaces_changed = false;
+    }
+    if (pt.volumes_changed)
+    {
+        upload_uniform_buffer(pt.volumes_ubo.get(), pt.scene.volumes);
+        pt.volumes_changed = false;
+    }
+    if (pt.lines_changed)
+    {
+        upload_uniform_buffer(pt.lines_ubo.get(), pt.scene.lines);
+        pt.lines_changed = false;
+    }
+    if (pt.arcs_changed)
+    {
+        upload_uniform_buffer(pt.arcs_ubo.get(), pt.scene.arcs);
+        pt.arcs_changed = false;
+    }
+    if (pt.parabolas_changed)
+    {
+        upload_uniform_buffer(pt.parabolas_ubo.get(), pt.scene.parabolas);
+        pt.parabolas_changed = false;
+    }
+
+    for (int i {0}; i < 32; ++i)
+    {
+        const auto src = pt.tf_index;
+        const auto dst = 1 - src;
+
+        glUseProgram(pt.trace_program.get());
+        glUniform1ui(pt.loc_num_lines,
+                     static_cast<GLuint>(pt.scene.lines.size()));
+        glUniform1ui(pt.loc_num_arcs,
+                     static_cast<GLuint>(pt.scene.arcs.size()));
+        glUniform1ui(pt.loc_num_parabolas,
+                     static_cast<GLuint>(pt.scene.parabolas.size()));
+        glUniform1ui(pt.loc_segment_index, pt.segment_index);
+        glBindVertexArray(pt.trace_vaos[src].get());
+        glBindTransformFeedback(GL_TRANSFORM_FEEDBACK,
+                                pt.transform_feedback.get());
+        glBindBufferBase(
+            GL_TRANSFORM_FEEDBACK_BUFFER, 0, pt.tf_buffers[dst].get());
+        glEnable(GL_RASTERIZER_DISCARD);
+        glBeginTransformFeedback(GL_POINTS);
+        glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(num_paths));
+        glEndTransformFeedback();
+        glDisable(GL_RASTERIZER_DISCARD);
+        glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
+        glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+
+        glUseProgram(pt.segment_program.get());
+        glUniform2f(pt.loc_view_position, pt.scene.view_x, pt.scene.view_y);
+        glUniform2f(
+            pt.loc_view_size, pt.scene.view_width, pt.scene.view_height);
+        glUniform2f(pt.loc_viewport_size,
+                    static_cast<float>(pt.image_width),
+                    static_cast<float>(pt.image_height));
+        glBindVertexArray(pt.segment_vaos[dst].get());
+        glBindFramebuffer(GL_FRAMEBUFFER, pt.accumulation_fbo.get());
+
+        if (0) // clear_image)
+        {
+            // FIXME: we actually need to force all paths to be killed, this
+            // probably has to be done via a uniform. And does clearing need to
+            // be inside the for loop ?
+            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+
+        // FIXME: some GL state updates can be done outside the loop
+
+        glBlendFunc(GL_ONE, GL_ONE);
+
+        glViewport(0, 0, pt.image_width, pt.image_height);
+        glDrawArraysInstanced(
+            GL_TRIANGLES, 0, 6, static_cast<GLsizei>(num_paths));
+
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+#if 0
+        const auto print_record = [&](const char *name,
+                                      std::size_t buffer_idx,
+                                      std::size_t record_idx)
+        {
+            std::vector<Path_record> records(num_paths);
+            glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,
+                         pt.tf_buffers[buffer_idx].get());
+            glGetBufferSubData(
+                GL_TRANSFORM_FEEDBACK_BUFFER,
+                0,
+                static_cast<GLsizeiptr>(records.size() * sizeof(Path_record)),
+                records.data());
+            glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
+            const auto record = records[record_idx];
+            std::cout << std::format("iter={}, path record [{}={}]:\n"
+                                     //"  ray_origin = {} {}\n"
+                                     //"  ray_direction = {} {}\n"
+                                     //"  wavelength = {}\n"
+                                     //"  radiance = {}\n"
+                                     //"  throughput = {}\n"
+                                     "  alive = {}\n"
+                                     "  segment_start = {} {}\n"
+                                     "  segment_end = {} {}\n",
+                                     i,
+                                     name,
+                                     buffer_idx,
+                                     // record.ray_origin.x,
+                                     // record.ray_origin.y,
+                                     // record.ray_direction.x,
+                                     // record.ray_direction.y,
+                                     // record.wavelength,
+                                     // record.radiance,
+                                     // record.throughput,
+                                     record.alive,
+                                     record.segment_start.x,
+                                     record.segment_start.y,
+                                     record.segment_end.x,
+                                     record.segment_end.y);
+        };
+        print_record("src", src, 7);
+        print_record("dst", dst, 7);
+#endif
+
+        pt.tf_index = 1 - pt.tf_index;
+        ++pt.segment_index;
+    }
+
+    // Post processing
+    glBindFramebuffer(GL_FRAMEBUFFER, pt.target_fbo.get());
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, pt.accumulation_image.get());
+    glUseProgram(pt.post_program.get());
+    glUniform1f(pt.loc_exposure, pt.exposure);
+    glUniform1ui(pt.loc_num_samples, num_paths);
+    glBindVertexArray(pt.empty_vao.get());
+    glViewport(0, 0, pt.image_width, pt.image_height);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    // new_average = alpha * sample_average + (1 - alpha) * old_average
+    /*const auto alpha =
+        static_cast<float>(samples_this_frame) /
+        static_cast<float>(sample_index + samples_this_frame);
+    glBlendColor(alpha, alpha, alpha, alpha);
+    glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);*/
+}
+
 void init_application(Application_state &app)
 {
     glfwSetErrorCallback(&glfw_error_callback);
@@ -1530,115 +1765,27 @@ void init_application(Application_state &app)
     }
 #endif
 
-    app.empty_vao = create_gl_object(glGenVertexArrays, glDeleteVertexArrays);
-    app.trace_program = create_trace_program(glsl_version);
-    app.loc_num_lines =
-        glGetUniformLocation(app.trace_program.get(), "num_lines");
-    app.loc_num_arcs =
-        glGetUniformLocation(app.trace_program.get(), "num_arcs");
-    app.loc_num_parabolas =
-        glGetUniformLocation(app.trace_program.get(), "num_parabolas");
-    app.loc_image_size =
-        glGetUniformLocation(app.trace_program.get(), "image_size");
-    app.loc_sample_index =
-        glGetUniformLocation(app.trace_program.get(), "sample_index");
-    app.loc_samples_per_frame =
-        glGetUniformLocation(app.trace_program.get(), "samples_per_frame");
-    app.loc_view_position =
-        glGetUniformLocation(app.trace_program.get(), "view_position");
-    app.loc_view_size =
-        glGetUniformLocation(app.trace_program.get(), "view_size");
-    app.post_program = create_program(
-        glsl_version, "shaders/fullscreen.vert", "shaders/post.frag");
-    app.loc_exposure = glGetUniformLocation(app.post_program.get(), "exposure");
-    glUseProgram(app.post_program.get());
-    glUniform1i(
-        glGetUniformLocation(app.post_program.get(), "accumulation_texture"),
-        0);
+    init_path_tracer(app.path_tracer, glsl_version);
+    app.path_tracer.scene =
+        create_scene(app.path_tracer.image_width, app.path_tracer.image_height);
+    scene_changed(app.path_tracer);
 
 #ifndef __EMSCRIPTEN__
     app.query_start = create_gl_object(glGenQueries, glDeleteQueries);
     app.query_end = create_gl_object(glGenQueries, glDeleteQueries);
 #endif
 
-    app.surfaces_ubo = create_uniform_buffer(max_surfaces * sizeof(Surface));
-    app.volumes_ubo = create_uniform_buffer(max_volumes * sizeof(Volume));
-    app.lines_ubo = create_uniform_buffer(max_lines * sizeof(Line));
-    app.arcs_ubo = create_uniform_buffer(max_arcs * sizeof(Arc));
-    app.parabolas_ubo = create_uniform_buffer(max_parabolas * sizeof(Parabola));
-
-    const auto bind_ubo =
-        [](GLuint program, GLuint ubo, const char *name, GLuint binding)
-    {
-        const auto block_index = glGetUniformBlockIndex(program, name);
-        glUniformBlockBinding(program, block_index, binding);
-        glBindBufferBase(GL_UNIFORM_BUFFER, binding, ubo);
-    };
-    bind_ubo(app.trace_program.get(), app.surfaces_ubo.get(), "Surfaces", 1);
-    bind_ubo(app.trace_program.get(), app.volumes_ubo.get(), "Volumes", 2);
-    bind_ubo(app.trace_program.get(), app.lines_ubo.get(), "Lines", 3);
-    bind_ubo(app.trace_program.get(), app.arcs_ubo.get(), "Arcs", 4);
-    bind_ubo(app.trace_program.get(), app.parabolas_ubo.get(), "Parabolas", 5);
-
-    app.forward_trace_program = create_forward_trace_program(glsl_version);
-    bind_ubo(
-        app.forward_trace_program.get(), app.surfaces_ubo.get(), "Surfaces", 1);
-    bind_ubo(
-        app.forward_trace_program.get(), app.volumes_ubo.get(), "Volumes", 2);
-    bind_ubo(app.forward_trace_program.get(), app.lines_ubo.get(), "Lines", 3);
-    bind_ubo(app.forward_trace_program.get(), app.arcs_ubo.get(), "Arcs", 4);
-    bind_ubo(app.forward_trace_program.get(),
-             app.parabolas_ubo.get(),
-             "Parabolas",
-             5);
-    app.loc_forward_num_lines =
-        glGetUniformLocation(app.forward_trace_program.get(), "num_lines");
-    app.loc_forward_num_arcs =
-        glGetUniformLocation(app.forward_trace_program.get(), "num_arcs");
-    app.loc_forward_num_parabolas =
-        glGetUniformLocation(app.forward_trace_program.get(), "num_parabolas");
-    app.loc_forward_sample_index =
-        glGetUniformLocation(app.forward_trace_program.get(), "u_sample_index");
-    app.forward_segment_program =
-        create_program(glsl_version,
-                       "shaders/forward_rasterize.vert",
-                       "shaders/forward_rasterize.frag");
-    app.loc_view_position_segment = glGetUniformLocation(
-        app.forward_segment_program.get(), "u_view_position");
-    app.loc_view_size_segment =
-        glGetUniformLocation(app.forward_segment_program.get(), "u_view_size");
-    app.loc_viewport_size_segment = glGetUniformLocation(
-        app.forward_segment_program.get(), "u_viewport_size");
-    app.transform_feedback =
-        create_gl_object(glGenTransformFeedbacks, glDeleteTransformFeedbacks);
-    std::tie(app.tf_buffers, app.trace_vaos, app.segment_vaos) =
-        create_forward_trace_resources(num_paths);
-
-    app.texture_width = 320;
-    app.texture_height = 240;
-    app.scene = create_scene(app.texture_width, app.texture_height);
-    app.accumulation_texture =
-        create_accumulation_texture(app.texture_width, app.texture_height);
-    app.target_texture =
-        create_target_texture(app.texture_width, app.texture_height);
-    app.float_fbo = create_framebuffer(app.accumulation_texture.get());
-    app.fbo = create_framebuffer(app.target_texture.get());
-
-    upload_uniform_buffer(app.surfaces_ubo.get(), app.scene.surfaces);
-    upload_uniform_buffer(app.volumes_ubo.get(), app.scene.volumes);
-    upload_uniform_buffer(app.lines_ubo.get(), app.scene.lines);
-    upload_uniform_buffer(app.arcs_ubo.get(), app.scene.arcs);
-    upload_uniform_buffer(app.parabolas_ubo.get(), app.scene.parabolas);
-
     app.thickness = 0.005f;
     const auto viewport =
-        centered_viewport(app.texture_width,
-                          app.texture_height,
+        centered_viewport(app.path_tracer.image_width,
+                          app.path_tracer.image_height,
                           app.window_state.framebuffer_width,
                           app.window_state.framebuffer_height);
-    push_scene_geometry(app.scene, app.thickness, app.raster_geometry);
-    create_vertex_and_index_data(
-        app.raster_geometry, app.scene.view_height, viewport.height);
+    push_scene_geometry(
+        app.path_tracer.scene, app.thickness, app.raster_geometry);
+    create_vertex_and_index_data(app.raster_geometry,
+                                 app.path_tracer.scene.view_height,
+                                 viewport.height);
 
     // TODO: we should probably organize the raster geometry better. We need to
     // clarify the distinction between updating the vertex buffer (when
@@ -1887,8 +2034,8 @@ void main_loop_update(Application_state &app)
     glfwPollEvents();
 
     const auto viewport =
-        centered_viewport(app.texture_width,
-                          app.texture_height,
+        centered_viewport(app.path_tracer.image_width,
+                          app.path_tracer.image_height,
                           app.window_state.framebuffer_width,
                           app.window_state.framebuffer_height);
 
@@ -1899,14 +2046,14 @@ void main_loop_update(Application_state &app)
         screen_to_world(static_cast<float>(xpos) * app.window_state.scale_x,
                         viewport.x,
                         viewport.width,
-                        app.scene.view_x,
-                        app.scene.view_width);
+                        app.path_tracer.scene.view_x,
+                        app.path_tracer.scene.view_width);
     auto mouse_world_y =
         screen_to_world(static_cast<float>(ypos) * app.window_state.scale_y,
                         viewport.y + viewport.height,
                         -viewport.height,
-                        app.scene.view_y,
-                        app.scene.view_height);
+                        app.path_tracer.scene.view_y,
+                        app.path_tracer.scene.view_height);
 
     if (!ImGui::GetIO().WantCaptureMouse)
     {
@@ -1927,8 +2074,8 @@ void main_loop_update(Application_state &app)
                     mouse_world_y - app.drag_source_mouse_y;
                 if (drag_delta_x != 0.0f || drag_delta_y != 0.0f)
                 {
-                    app.scene.view_x -= drag_delta_x;
-                    app.scene.view_y -= drag_delta_y;
+                    app.path_tracer.scene.view_x -= drag_delta_x;
+                    app.path_tracer.scene.view_y -= drag_delta_y;
                     mouse_world_x = app.drag_source_mouse_x;
                     mouse_world_y = app.drag_source_mouse_y;
                     app.sample_index = 0;
@@ -1946,21 +2093,25 @@ void main_loop_update(Application_state &app)
             const auto zoom = app.window_state.scroll_offset > 0.0f
                                   ? 1.0f / zoom_factor
                                   : zoom_factor;
-            app.scene.view_x =
-                mouse_world_x - (mouse_world_x - app.scene.view_x) * zoom;
-            app.scene.view_y =
-                mouse_world_y - (mouse_world_y - app.scene.view_y) * zoom;
-            app.scene.view_width *= zoom;
-            app.scene.view_height *= zoom;
+            app.path_tracer.scene.view_x =
+                mouse_world_x -
+                (mouse_world_x - app.path_tracer.scene.view_x) * zoom;
+            app.path_tracer.scene.view_y =
+                mouse_world_y -
+                (mouse_world_y - app.path_tracer.scene.view_y) * zoom;
+            app.path_tracer.scene.view_width *= zoom;
+            app.path_tracer.scene.view_height *= zoom;
             app.sample_index = 0;
 
             // NOTE: we update the geometry when scrolling because the
             // thickness is constant in view space and therefore changes in
             // world space
             clear_geometry(app.raster_geometry);
-            push_scene_geometry(app.scene, app.thickness, app.raster_geometry);
-            create_vertex_and_index_data(
-                app.raster_geometry, app.scene.view_height, viewport.height);
+            push_scene_geometry(
+                app.path_tracer.scene, app.thickness, app.raster_geometry);
+            create_vertex_and_index_data(app.raster_geometry,
+                                         app.path_tracer.scene.view_height,
+                                         viewport.height);
             update_vertex_buffer(
                 app.vao.get(), app.vbo.get(), app.raster_geometry);
         }
@@ -1978,9 +2129,9 @@ void main_loop_update(Application_state &app)
         {
             app.p_pressed = true;
             save_as_png("image.png",
-                        app.texture_width,
-                        app.texture_height,
-                        app.fbo.get());
+                        app.path_tracer.image_width,
+                        app.path_tracer.image_height,
+                        app.path_tracer.target_fbo.get());
         }
         else if (p_state == GLFW_RELEASE)
         {
@@ -1992,7 +2143,8 @@ void main_loop_update(Application_state &app)
         {
             app.s_pressed = true;
             std::cout << "Saving scene to \"scene.json\"\n";
-            if (const auto result = save_scene(app.scene, "scene.json");
+            if (const auto result =
+                    save_scene(app.path_tracer.scene, "scene.json");
                 !result.has_value())
             {
                 std::cerr << result.error() << '\n';
@@ -2030,9 +2182,11 @@ void main_loop_update(Application_state &app)
     {
         app.window_state.framebuffer_size_changed = false;
         clear_geometry(app.raster_geometry);
-        push_scene_geometry(app.scene, app.thickness, app.raster_geometry);
-        create_vertex_and_index_data(
-            app.raster_geometry, app.scene.view_height, viewport.height);
+        push_scene_geometry(
+            app.path_tracer.scene, app.thickness, app.raster_geometry);
+        create_vertex_and_index_data(app.raster_geometry,
+                                     app.path_tracer.scene.view_height,
+                                     viewport.height);
         update_vertex_buffer(app.vao.get(), app.vbo.get(), app.raster_geometry);
     }
 
@@ -2093,27 +2247,31 @@ void main_loop_update(Application_state &app)
         ImGui::SeparatorText("View");
 
         ImGui::SetNextItemWidth(100.0f);
-        ImGui::InputFloat("X", &app.scene.view_x, 0.0f, 0.0f, "%.5g");
+        ImGui::InputFloat(
+            "X", &app.path_tracer.scene.view_x, 0.0f, 0.0f, "%.5g");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(100.0f);
-        ImGui::InputFloat("Y", &app.scene.view_y, 0.0f, 0.0f, "%.5g");
+        ImGui::InputFloat(
+            "Y", &app.path_tracer.scene.view_y, 0.0f, 0.0f, "%.5g");
 
         ImGui::SetNextItemWidth(100.0f);
-        ImGui::InputFloat("Width", &app.scene.view_width, 0.0f, 0.0f, "%.5g");
+        ImGui::InputFloat(
+            "Width", &app.path_tracer.scene.view_width, 0.0f, 0.0f, "%.5g");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(100.0f);
-        ImGui::InputFloat("Height", &app.scene.view_height, 0.0f, 0.0f, "%.5g");
+        ImGui::InputFloat(
+            "Height", &app.path_tracer.scene.view_height, 0.0f, 0.0f, "%.5g");
 
         ImGui::SeparatorText("Post");
 
         ImGui::SetNextItemWidth(200.0f);
         do_post_process = ImGui::SliderFloat(
-            "Exposure", &app.exposure, -10.0f, 10.0f, "%.1f");
+            "Exposure", &app.path_tracer.exposure, -10.0f, 10.0f, "%.1f");
         ImGui::Checkbox("Draw geometry", &app.draw_geometry);
 
         ImGui::SeparatorText("Scene");
 
-        make_scene_ui(app.scene,
+        make_scene_ui(app.path_tracer.scene,
                       surfaces_changed,
                       volumes_changed,
                       lines_changed,
@@ -2161,198 +2319,16 @@ void main_loop_update(Application_state &app)
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    // FIXME
-    static bool once = true;
-    if (once)
-    {
-        once = false;
-        std::size_t src {0};
-        for (int i {0}; i < 32; ++i)
-        {
-            const auto dst = 1 - src;
-
-            glUseProgram(app.forward_trace_program.get());
-            glUniform1ui(app.loc_forward_num_lines,
-                         static_cast<GLuint>(app.scene.lines.size()));
-            glUniform1ui(app.loc_forward_num_arcs,
-                         static_cast<GLuint>(app.scene.arcs.size()));
-            glUniform1ui(app.loc_forward_num_parabolas,
-                         static_cast<GLuint>(app.scene.parabolas.size()));
-            glUniform1ui(app.loc_forward_sample_index, app.sample_index);
-            glBindVertexArray(app.trace_vaos[src].get());
-            glBindTransformFeedback(GL_TRANSFORM_FEEDBACK,
-                                    app.transform_feedback.get());
-            glBindBufferBase(
-                GL_TRANSFORM_FEEDBACK_BUFFER, 0, app.tf_buffers[dst].get());
-            glEnable(GL_RASTERIZER_DISCARD);
-            glBeginTransformFeedback(GL_POINTS);
-            glDrawArrays(GL_POINTS, 0, num_paths);
-            glEndTransformFeedback();
-            glDisable(GL_RASTERIZER_DISCARD);
-            glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
-
-            glUseProgram(app.forward_segment_program.get());
-            glUniform2f(app.loc_view_position_segment,
-                        app.scene.view_x,
-                        app.scene.view_y);
-            glUniform2f(app.loc_view_size_segment,
-                        app.scene.view_width,
-                        app.scene.view_height);
-            glUniform2f(app.loc_viewport_size_segment,
-                        static_cast<float>(app.texture_width),
-                        static_cast<float>(app.texture_height));
-            glBindVertexArray(app.segment_vaos[dst].get());
-            glBindFramebuffer(GL_FRAMEBUFFER, app.float_fbo.get());
-
-            if (app.sample_index == 0)
-            {
-                glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-                glClear(GL_COLOR_BUFFER_BIT);
-            }
-
-            glBlendFunc(GL_ONE, GL_ONE);
-
-            glViewport(0, 0, app.texture_width, app.texture_height);
-            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, num_paths);
-
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-
-            glBindVertexArray(0);
-            glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
-            glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
-
-            ++app.sample_index;
-            ++app.sum_samples;
-
-            /*const auto print_record = [&](const char *name,
-                                          std::size_t buffer_idx,
-                                          std::size_t record_idx)
-            {
-                std::vector<Path_record> records(num_paths);
-                glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,
-                             app.tf_buffers[buffer_idx].get());
-                glGetBufferSubData(GL_TRANSFORM_FEEDBACK_BUFFER,
-                                   0,
-                                   static_cast<GLsizeiptr>(records.size() *
-                                                           sizeof(Path_record)),
-                                   records.data());
-                glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
-                const auto record = records[record_idx];
-                std::cout << std::format("iter={}, path record [{}={}]:\n"
-                                         //"  ray_origin = {} {}\n"
-                                         //"  ray_direction = {} {}\n"
-                                         //"  wavelength = {}\n"
-                                         //"  radiance = {}\n"
-                                         //"  throughput = {}\n"
-                                         "  alive = {}\n"
-                                         "  segment_start = {} {}\n"
-                                         "  segment_end = {} {}\n",
-                                         i,
-                                         name,
-                                         buffer_idx,
-                                         // record.ray_origin.x,
-                                         // record.ray_origin.y,
-                                         // record.ray_direction.x,
-                                         // record.ray_direction.y,
-                                         // record.wavelength,
-                                         // record.radiance,
-                                         // record.throughput,
-                                         record.alive,
-                                         record.segment_start.x,
-                                         record.segment_start.y,
-                                         record.segment_end.x,
-                                         record.segment_end.y);
-            };
-            print_record("src", src, 5);
-            print_record("dst", dst, 5);*/
-
-            src = 1 - src;
-        }
-    }
-
-    const auto do_render = false; // app.sample_index < app.max_samples;
-    do_post_process = do_post_process || do_render || true;
-
-    if (do_render)
-    {
-        if (surfaces_changed)
-            upload_uniform_buffer(app.surfaces_ubo.get(), app.scene.surfaces);
-        if (volumes_changed)
-            upload_uniform_buffer(app.volumes_ubo.get(), app.scene.volumes);
-        if (lines_changed)
-            upload_uniform_buffer(app.lines_ubo.get(), app.scene.lines);
-        if (arcs_changed)
-            upload_uniform_buffer(app.arcs_ubo.get(), app.scene.arcs);
-        if (parabolas_changed)
-            upload_uniform_buffer(app.parabolas_ubo.get(), app.scene.parabolas);
-
-        const auto samples_this_frame =
-            std::min(app.samples_per_frame, app.max_samples - app.sample_index);
-        glUseProgram(app.trace_program.get());
-
-        glUniform1ui(app.loc_num_lines,
-                     static_cast<GLuint>(app.scene.lines.size()));
-        glUniform1ui(app.loc_num_arcs,
-                     static_cast<GLuint>(app.scene.arcs.size()));
-        glUniform1ui(app.loc_num_parabolas,
-                     static_cast<GLuint>(app.scene.parabolas.size()));
-        glUniform1i(app.loc_sample_index, static_cast<GLint>(app.sample_index));
-        glUniform1i(app.loc_samples_per_frame,
-                    static_cast<GLint>(samples_this_frame));
-        glUniform2f(app.loc_view_position, app.scene.view_x, app.scene.view_y);
-        glUniform2f(
-            app.loc_view_size, app.scene.view_width, app.scene.view_height);
-
-        glBindFramebuffer(GL_FRAMEBUFFER, app.float_fbo.get());
-        glUniform2ui(app.loc_image_size,
-                     static_cast<GLuint>(app.texture_width),
-                     static_cast<GLuint>(app.texture_height));
-        glBindVertexArray(app.empty_vao.get());
-
-        // FIXME
-        if (app.sample_index == 0)
-        {
-            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
-        }
-
-        // new_average = alpha * sample_average + (1 - alpha) * old_average
-        /*const auto alpha =
-            static_cast<float>(samples_this_frame) /
-            static_cast<float>(sample_index + samples_this_frame);
-        glBlendColor(alpha, alpha, alpha, alpha);
-        glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);*/
-        glBlendFunc(GL_ONE, GL_ONE);
-
-        glViewport(0, 0, app.texture_width, app.texture_height);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-
-        app.sample_index += samples_this_frame;
-        app.sum_samples += samples_this_frame;
-    }
-
-    if (do_post_process)
-    {
-        glBindFramebuffer(GL_FRAMEBUFFER, app.fbo.get());
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, app.accumulation_texture.get());
-        glUseProgram(app.post_program.get());
-        glUniform1f(app.loc_exposure, app.exposure);
-        glBindVertexArray(app.empty_vao.get());
-        glViewport(0, 0, app.texture_width, app.texture_height);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-    }
+    trace_paths(app.path_tracer, 128 * 1024);
 
     glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
 
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, app.fbo.get());
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, app.path_tracer.target_fbo.get());
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     glBlitFramebuffer(0,
                       0,
-                      app.texture_width,
-                      app.texture_height,
+                      app.path_tracer.image_width,
+                      app.path_tracer.image_height,
                       viewport.x,
                       viewport.y,
                       viewport.x + viewport.width,
@@ -2367,11 +2343,11 @@ void main_loop_update(Application_state &app)
 
         glUseProgram(app.line_program.get());
         glUniform2f(app.loc_view_position_draw_line,
-                    app.scene.view_x,
-                    app.scene.view_y);
+                    app.path_tracer.scene.view_x,
+                    app.path_tracer.scene.view_y);
         glUniform2f(app.loc_view_size_draw_line,
-                    app.scene.view_width,
-                    app.scene.view_height);
+                    app.path_tracer.scene.view_width,
+                    app.path_tracer.scene.view_height);
         glDrawElements(
             GL_TRIANGLES,
             static_cast<GLsizei>(app.raster_geometry.line_indices_size),
@@ -2380,11 +2356,12 @@ void main_loop_update(Application_state &app)
                                      sizeof(std::uint32_t)));
 
         glUseProgram(app.arc_program.get());
-        glUniform2f(
-            app.loc_view_position_draw_arc, app.scene.view_x, app.scene.view_y);
+        glUniform2f(app.loc_view_position_draw_arc,
+                    app.path_tracer.scene.view_x,
+                    app.path_tracer.scene.view_y);
         glUniform2f(app.loc_view_size_draw_arc,
-                    app.scene.view_width,
-                    app.scene.view_height);
+                    app.path_tracer.scene.view_width,
+                    app.path_tracer.scene.view_height);
         glDrawElements(
             GL_TRIANGLES,
             static_cast<GLsizei>(app.raster_geometry.arc_indices_size),
@@ -2394,11 +2371,11 @@ void main_loop_update(Application_state &app)
 
         glUseProgram(app.parabola_program.get());
         glUniform2f(app.loc_view_position_draw_parabola,
-                    app.scene.view_x,
-                    app.scene.view_y);
+                    app.path_tracer.scene.view_x,
+                    app.path_tracer.scene.view_y);
         glUniform2f(app.loc_view_size_draw_parabola,
-                    app.scene.view_width,
-                    app.scene.view_height);
+                    app.path_tracer.scene.view_width,
+                    app.path_tracer.scene.view_height);
         glDrawElements(
             GL_TRIANGLES,
             static_cast<GLsizei>(app.raster_geometry.parabola_indices_size),
