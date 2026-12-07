@@ -80,7 +80,7 @@ CPMAddPackage(
 add_executable(caustics)
 target_sources(caustics PRIVATE
     src/main.cpp
-    src/application.cpp
+    src/path_tracer.cpp
     src/scene.cpp
 )
 target_compile_features(caustics PRIVATE cxx_std_23)

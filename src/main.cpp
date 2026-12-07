@@ -1,4 +1,4 @@
-#include "application.hpp"
+#include "path_tracer.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -9,7 +9,6 @@ int main()
     try
     {
         run();
-
         return EXIT_SUCCESS;
     }
     catch (const std::exception &e)

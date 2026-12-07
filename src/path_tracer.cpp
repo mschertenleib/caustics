@@ -1,4 +1,4 @@
-#include "application.hpp"
+#include "path_tracer.hpp"
 #include "scene.hpp"
 #include "unique_handle.hpp"
 #include "vec.hpp"
@@ -297,6 +297,7 @@ struct Path_tracer_state
     GLint loc_num_arcs;
     GLint loc_num_parabolas;
     GLint loc_segment_index;
+    GLint loc_global_segment_index;
 
     Unique_handle<GLuint, GL_deleter> segment_program;
     GLint loc_view_position;
@@ -335,6 +336,7 @@ struct Path_tracer_state
 
     std::uint32_t tf_index;
     std::uint32_t segment_index;
+    std::uint32_t num_samples;
     float exposure;
 };
 
@@ -1440,6 +1442,8 @@ void init_path_tracer(Path_tracer_state &pt, const char *glsl_version)
         glGetUniformLocation(pt.trace_program.get(), "u_num_parabolas");
     pt.loc_segment_index =
         glGetUniformLocation(pt.trace_program.get(), "u_segment_index");
+    pt.loc_global_segment_index =
+        glGetUniformLocation(pt.trace_program.get(), "u_global_segment_index");
 
     pt.segment_program = create_program(glsl_version,
                                         "shaders/rasterize_segment.vert",
@@ -1532,7 +1536,7 @@ void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
         pt.parabolas_changed = false;
     }
 
-    for (int i {0}; i < 32; ++i)
+    for (unsigned int i {0}; i < 32; ++i)
     {
         const auto src = pt.tf_index;
         const auto dst = 1 - src;
@@ -1544,7 +1548,8 @@ void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
                      static_cast<GLuint>(pt.scene.arcs.size()));
         glUniform1ui(pt.loc_num_parabolas,
                      static_cast<GLuint>(pt.scene.parabolas.size()));
-        glUniform1ui(pt.loc_segment_index, pt.segment_index);
+        glUniform1ui(pt.loc_segment_index, i);
+        glUniform1ui(pt.loc_global_segment_index, pt.segment_index);
         glBindVertexArray(pt.trace_vaos[src].get());
         glBindTransformFeedback(GL_TRANSFORM_FEEDBACK,
                                 pt.transform_feedback.get());
@@ -1635,23 +1640,18 @@ void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
         ++pt.segment_index;
     }
 
+    pt.num_samples += num_paths;
+
     // Post processing
     glBindFramebuffer(GL_FRAMEBUFFER, pt.target_fbo.get());
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, pt.accumulation_image.get());
     glUseProgram(pt.post_program.get());
     glUniform1f(pt.loc_exposure, pt.exposure);
-    glUniform1ui(pt.loc_num_samples, num_paths);
+    glUniform1ui(pt.loc_num_samples, pt.num_samples);
     glBindVertexArray(pt.empty_vao.get());
     glViewport(0, 0, pt.image_width, pt.image_height);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-
-    // new_average = alpha * sample_average + (1 - alpha) * old_average
-    /*const auto alpha =
-        static_cast<float>(samples_this_frame) /
-        static_cast<float>(sample_index + samples_this_frame);
-    glBlendColor(alpha, alpha, alpha, alpha);
-    glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);*/
 }
 
 void init_application(Application_state &app)
@@ -2319,7 +2319,7 @@ void main_loop_update(Application_state &app)
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    trace_paths(app.path_tracer, 128 * 1024);
+    trace_paths(app.path_tracer, 16 * 1024);
 
     glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
 
@@ -2408,7 +2408,8 @@ void main_loop_update(Application_state &app)
         std::cout << static_cast<double>(app.num_frames) / elapsed << " fps, "
                   << app.samples_per_frame << " samples/frame, "
                   << app.sum_samples << " samples/s, " << app.sample_index
-                  << " samples\n";
+                  << " samples, " << app.path_tracer.num_samples
+                  << " path tracer samples\n";
         app.num_frames = 0;
         app.last_time = current_time;
         app.sum_samples = 0;
@@ -2441,6 +2442,8 @@ void main_loop_update(Application_state &app)
 
 } // namespace
 
+#if 1
+
 void run()
 {
 #ifdef __EMSCRIPTEN__
@@ -2455,6 +2458,8 @@ void run()
     init_application(app);
 
     ImGui::GetIO().IniFilename = nullptr;
+
+    // FIXME: test with simulate_infinite_loop=false
 
     emscripten_set_main_loop_arg(
         [](void *arg)
@@ -2475,3 +2480,60 @@ void run()
 
 #endif
 }
+
+#else
+
+void run()
+{
+    glfwSetErrorCallback(&glfw_error_callback);
+
+    const Unique_handle glfw_context(glfwInit(), GLFW_deleter {});
+    if (!glfw_context.has_value())
+    {
+        throw std::runtime_error("Failed to initialize GLFW");
+    }
+
+    constexpr auto glsl_version = "#version 430 core";
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+    glfwWindowHint(GLFW_CONTEXT_DEBUG, GLFW_TRUE);
+    glfwWindowHint(GLFW_SAMPLES, 0);
+
+    const Unique_handle window(
+        glfwCreateWindow(1, 1, "Caustics", nullptr, nullptr),
+        Window_deleter {});
+    if (!window.has_value())
+    {
+        throw std::runtime_error("Failed to create GLFW window");
+    }
+
+    glfwMakeContextCurrent(window.get());
+
+    load_gl_functions();
+
+    glEnable(GL_DEBUG_OUTPUT);
+    glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+    glDebugMessageCallback(&gl_debug_callback, nullptr);
+
+    Path_tracer_state path_tracer {};
+    init_path_tracer(path_tracer, glsl_version);
+    path_tracer.scene =
+        create_scene(path_tracer.image_width, path_tracer.image_height);
+    scene_changed(path_tracer);
+
+    for (int i {0}; i < 100; ++i)
+    {
+        trace_paths(path_tracer, 256 * 1024);
+    }
+
+    save_as_png("test.png",
+                path_tracer.image_width,
+                path_tracer.image_height,
+                path_tracer.target_fbo.get());
+}
+
+#endif

@@ -19,17 +19,28 @@ out vec2 tf_segment_end;
 out vec3 tf_color;
 
 uniform uint u_segment_index;
+uniform uint u_global_segment_index;
 
 
 void main()
 {
     gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
 
-    uint rng_state = hash(uint(gl_VertexID)) ^ hash(u_segment_index);
+    uint rng_state = hash(uint(gl_VertexID)) ^ hash(u_global_segment_index);
     
     vec2 origin;
     vec2 direction;
-    if (a_alive == 1u)
+    if (u_segment_index == 0u)
+    {
+        origin = vec2(0.8, 0.5);
+        float angle = 2.0 * PI * random(rng_state);
+        angle = 1.15*PI;
+        direction = vec2(cos(angle), sin(angle));
+        tf_wavelength = 380.0 + random(rng_state) * 400.0;
+        tf_radiance = 0.0;
+        tf_throughput = 1.0;
+    }
+    else if (a_alive == 1u)
     {
         origin = a_ray_origin;
         direction = a_ray_direction;
@@ -39,13 +50,16 @@ void main()
     }
     else
     {
-        origin = vec2(0.8, 0.5);
-        float angle = 2.0 * PI * random(rng_state);
-        angle = 1.15*PI;
-        direction = vec2(cos(angle), sin(angle));
-        tf_wavelength = 380.0 + random(rng_state) * 400.0;
+        tf_ray_origin = vec2(0.0);
+        tf_ray_direction = vec2(0.0);
+        tf_wavelength = 0.0;
         tf_radiance = 0.0;
-        tf_throughput = 1.0;
+        tf_throughput = 0.0;
+        tf_alive = 0u;
+        tf_segment_start = vec2(0.0);
+        tf_segment_end = vec2(0.0);
+        tf_color = vec3(0.0);
+        return;
     }
 
     tf_alive = 1u;
@@ -85,5 +99,6 @@ void main()
         tf_ray_direction = vec2(0.0, 0.0);
         // TODO: clip to visible view
         tf_segment_end = vec2(origin + direction * 10.0);
+        tf_alive = 0u;
     }
 }
