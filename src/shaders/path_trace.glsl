@@ -522,9 +522,12 @@ void evaluate_surface(
     } 
     else if (surface.type == SURFACE_DIELECTRIC) 
     {
-        //float eta = is_entering ? 1.0 / surface.ior_ratio : surface.ior_ratio;
-        float ior_ratio = surface.ior_ratio + 0.4 * (wavelength - 380.0) / 400.0;
+#if 0
+        float eta = is_entering ? 1.0 / surface.ior_ratio : surface.ior_ratio;
+#else
+        float ior_ratio = surface.ior_ratio + 0.2 * (wavelength - 380.0) / 400.0;
         float eta = is_entering ? 1.0 / ior_ratio : ior_ratio;
+#endif
         float sin2_theta_t = (eta * eta) * (1.0 - cos_theta_i * cos_theta_i);
 
         if (sin2_theta_t > 1.0) // Total internal reflection

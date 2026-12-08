@@ -3,16 +3,16 @@ precision highp float;
 layout (location = 0) in vec2 a_ray_origin;
 layout (location = 1) in vec2 a_ray_direction;
 layout (location = 2) in float a_wavelength;
-layout (location = 3) in float a_radiance;
-layout (location = 4) in float a_throughput;
-layout (location = 5) in uint a_alive;
+layout (location = 3) in float a_throughput;
+layout (location = 4) in uint a_alive;
+layout (location = 5) in uint a_num_paths;
 
 out vec2 tf_ray_origin;
 out vec2 tf_ray_direction;
 out float tf_wavelength;
-out float tf_radiance;
 out float tf_throughput;
 flat out uint tf_alive;
+flat out uint tf_num_paths;
 
 out vec2 tf_segment_start;
 out vec2 tf_segment_end;
@@ -34,18 +34,17 @@ void main()
     {
         origin = vec2(0.8, 0.5);
         float angle = 2.0 * PI * random(rng_state);
-        angle = 1.15*PI;
+        angle = 1.15 * PI;
         direction = vec2(cos(angle), sin(angle));
         tf_wavelength = 380.0 + random(rng_state) * 400.0;
-        tf_radiance = 0.0;
         tf_throughput = 1.0;
+        tf_alive = 1u;
     }
     else if (a_alive == 1u)
     {
         origin = a_ray_origin;
         direction = a_ray_direction;
         tf_wavelength = a_wavelength;
-        tf_radiance = a_radiance;
         tf_throughput = a_throughput;
     }
     else
@@ -53,9 +52,9 @@ void main()
         tf_ray_origin = vec2(0.0);
         tf_ray_direction = vec2(0.0);
         tf_wavelength = 0.0;
-        tf_radiance = 0.0;
         tf_throughput = 0.0;
         tf_alive = 0u;
+        tf_num_paths = a_num_paths;
         tf_segment_start = vec2(0.0);
         tf_segment_end = vec2(0.0);
         tf_color = vec3(0.0);
@@ -63,6 +62,7 @@ void main()
     }
 
     tf_alive = 1u;
+    tf_num_paths = a_num_paths;
     tf_segment_start = origin;
     tf_color = xyz_to_rgb(tf_throughput * cie_1931_cmf_xyz(tf_wavelength)); // FIXME
 
@@ -92,6 +92,12 @@ void main()
         tf_ray_origin = origin;
         tf_ray_direction = direction;
         tf_segment_end = vec2(hit.position);
+
+        if (u_segment_index == 31u)
+        {
+            tf_alive = 0u;
+            tf_num_paths = a_num_paths + 1u;
+        }
     }
     else
     {
@@ -100,5 +106,6 @@ void main()
         // TODO: clip to visible view
         tf_segment_end = vec2(origin + direction * 10.0);
         tf_alive = 0u;
+        tf_num_paths = a_num_paths + 1u;
     }
 }

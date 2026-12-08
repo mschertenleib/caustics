@@ -35,7 +35,9 @@
 #include <iostream>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <optional>
+#include <print>
 #include <source_location>
 #include <sstream>
 #include <stdexcept>
@@ -52,7 +54,9 @@ constexpr std::size_t max_lines {256};
 constexpr std::size_t max_arcs {256};
 constexpr std::size_t max_parabolas {256};
 constexpr std::size_t max_ubo_size {16'384};
-constexpr std::size_t max_parallel_segments {512 * 1024};
+constexpr std::size_t max_parallel_segments {256 * 1024};
+// This can't be changed unless we also change the reduction shader
+constexpr unsigned int reduction_factor {4};
 
 static_assert(max_surfaces * sizeof(Surface) <= max_ubo_size);
 static_assert(max_volumes * sizeof(Volume) <= max_ubo_size);
@@ -282,9 +286,9 @@ struct Path_record
     vec2 ray_origin;
     vec2 ray_direction;
     float wavelength;
-    float radiance;
     float throughput;
     std::uint32_t alive;
+    std::uint32_t num_paths;
     vec2 segment_start;
     vec2 segment_end;
     vec3 color;
@@ -293,26 +297,31 @@ struct Path_record
 struct Path_tracer_state
 {
     Unique_handle<GLuint, GL_deleter> trace_program;
-    GLint loc_num_lines;
-    GLint loc_num_arcs;
-    GLint loc_num_parabolas;
-    GLint loc_segment_index;
-    GLint loc_global_segment_index;
+    GLint loc_trace_num_lines;
+    GLint loc_trace_num_arcs;
+    GLint loc_trace_num_parabolas;
+    GLint loc_trace_segment_index;
+    GLint loc_trace_global_segment_index;
 
     Unique_handle<GLuint, GL_deleter> segment_program;
-    GLint loc_view_position;
-    GLint loc_view_size;
-    GLint loc_viewport_size;
+    GLint loc_segment_view_position;
+    GLint loc_segment_view_size;
+    GLint loc_segment_viewport_size;
 
     Unique_handle<GLuint, GL_array_deleter> transform_feedback;
     std::array<Unique_handle<GLuint, GL_array_deleter>, 2> tf_buffers;
     std::array<Unique_handle<GLuint, GL_array_deleter>, 2> trace_vaos;
     std::array<Unique_handle<GLuint, GL_array_deleter>, 2> segment_vaos;
 
+    Unique_handle<GLuint, GL_deleter> reduction_program;
+    Unique_handle<GLuint, GL_array_deleter> reduction_transform_feedback;
+    Unique_handle<GLuint, GL_array_deleter> reduction_buffer;
+    std::array<Unique_handle<GLuint, GL_array_deleter>, 2> reduction_vaos;
+
     Unique_handle<GLuint, GL_array_deleter> empty_vao;
     Unique_handle<GLuint, GL_deleter> post_program;
-    GLint loc_exposure;
-    GLint loc_num_samples;
+    GLint loc_post_exposure;
+    GLint loc_post_num_samples;
 
     Unique_handle<GLuint, GL_array_deleter> surfaces_ubo;
     Unique_handle<GLuint, GL_array_deleter> volumes_ubo;
@@ -917,7 +926,8 @@ precision highp float;
 
 out vec4 frag_color;
 
-void main() {
+void main()
+{
     frag_color = vec4(0.0);
 })";
     const char *const fragment_shader_sources[] {glsl_version,
@@ -937,9 +947,9 @@ void main() {
     constexpr const char *varyings[] {"tf_ray_origin",
                                       "tf_ray_direction",
                                       "tf_wavelength",
-                                      "tf_radiance",
                                       "tf_throughput",
                                       "tf_alive",
+                                      "tf_num_paths",
                                       "tf_segment_start",
                                       "tf_segment_end",
                                       "tf_color"};
@@ -1024,22 +1034,22 @@ void create_transform_feedback_resources(Path_tracer_state &pt)
             GL_FLOAT,
             GL_FALSE,
             sizeof(Path_record),
-            reinterpret_cast<const void *>(offsetof(Path_record, radiance)));
-        glEnableVertexAttribArray(4);
-        glVertexAttribPointer(
-            4,
-            1,
-            GL_FLOAT,
-            GL_FALSE,
-            sizeof(Path_record),
             reinterpret_cast<const void *>(offsetof(Path_record, throughput)));
-        glEnableVertexAttribArray(5);
+        glEnableVertexAttribArray(4);
         glVertexAttribIPointer(
-            5,
+            4,
             1,
             GL_UNSIGNED_INT,
             sizeof(Path_record),
             reinterpret_cast<const void *>(offsetof(Path_record, alive)));
+        glEnableVertexAttribArray(5);
+        glVertexAttribPointer(
+            5,
+            1,
+            GL_FLOAT,
+            GL_FALSE,
+            sizeof(Path_record),
+            reinterpret_cast<const void *>(offsetof(Path_record, num_paths)));
 
         glBindVertexArray(pt.segment_vaos[i].get());
 
@@ -1072,6 +1082,115 @@ void create_transform_feedback_resources(Path_tracer_state &pt)
         glVertexAttribDivisor(2, 1); // Advance per instance
     }
 
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+[[nodiscard]] auto create_reduction_program(const char *glsl_version)
+{
+    constexpr auto vertex_shader_code = R"(
+precision highp float;
+
+layout (location = 0) in uint a_num_samples_0;
+layout (location = 1) in uint a_num_samples_1;
+layout (location = 2) in uint a_num_samples_2;
+layout (location = 3) in uint a_num_samples_3;
+
+flat out uint tf_num_samples;
+
+void main()
+{
+    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+    tf_num_samples = a_num_samples_0
+        + a_num_samples_1
+        + a_num_samples_2
+        + a_num_samples_3;
+})";
+    const char *const vertex_shader_sources[] {glsl_version,
+                                               vertex_shader_code};
+    const auto vertex_shader = create_shader(GL_VERTEX_SHADER,
+                                             std::size(vertex_shader_sources),
+                                             vertex_shader_sources);
+
+    constexpr auto fragment_shader_code = R"(
+precision highp float;
+
+out vec4 frag_color;
+
+void main() {
+    frag_color = vec4(0.0);
+})";
+    const char *const fragment_shader_sources[] {glsl_version,
+                                                 fragment_shader_code};
+    const auto fragment_shader =
+        create_shader(GL_FRAGMENT_SHADER,
+                      std::size(fragment_shader_sources),
+                      fragment_shader_sources);
+
+    // FIXME: code duplication
+
+    auto program = create_gl_object(glCreateProgram, glDeleteProgram);
+
+    glAttachShader(program.get(), vertex_shader.get());
+    glAttachShader(program.get(), fragment_shader.get());
+
+    constexpr const char *varyings[] {"tf_num_samples"};
+    glTransformFeedbackVaryings(
+        program.get(), std::size(varyings), varyings, GL_SEPARATE_ATTRIBS);
+
+    glLinkProgram(program.get());
+
+    int success {};
+    glGetProgramiv(program.get(), GL_LINK_STATUS, &success);
+    if (!success)
+    {
+        int buf_length {};
+        glGetProgramiv(program.get(), GL_INFO_LOG_LENGTH, &buf_length);
+        std::string message(static_cast<std::size_t>(buf_length), '\0');
+        glGetProgramInfoLog(program.get(), buf_length, nullptr, message.data());
+        throw std::runtime_error(
+            std::format("Program linking failed:\n{}\n", message));
+    }
+
+    return program;
+}
+
+void create_reduction_resources(Path_tracer_state &pt)
+{
+    pt.reduction_transform_feedback =
+        create_gl_object(glGenTransformFeedbacks, glDeleteTransformFeedbacks);
+
+    constexpr auto stride = sizeof(Path_record) * reduction_factor;
+    // The maximum stride of vertex attributes is 255 in WebGL2
+    static_assert(stride <= 255);
+
+    pt.reduction_buffer = create_gl_object(glGenBuffers, glDeleteBuffers);
+    const auto buffer_size = static_cast<GLsizeiptr>(
+        max_parallel_segments / reduction_factor * sizeof(std::uint32_t));
+    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, pt.reduction_buffer.get());
+    glBufferData(
+        GL_TRANSFORM_FEEDBACK_BUFFER, buffer_size, nullptr, GL_DYNAMIC_COPY);
+
+    pt.reduction_vaos = {
+        create_gl_object(glGenVertexArrays, glDeleteVertexArrays),
+        create_gl_object(glGenVertexArrays, glDeleteVertexArrays)};
+
+    for (unsigned int i {0}; i < 2; ++i)
+    {
+        glBindVertexArray(pt.reduction_vaos[i].get());
+        glBindBuffer(GL_ARRAY_BUFFER, pt.tf_buffers[i].get());
+        for (unsigned int attrib_i {0}; attrib_i < reduction_factor; ++attrib_i)
+        {
+            glEnableVertexAttribArray(attrib_i);
+            const auto offset = attrib_i * sizeof(Path_record) +
+                                offsetof(Path_record, num_paths);
+            glVertexAttribIPointer(attrib_i,
+                                   1,
+                                   GL_UNSIGNED_INT,
+                                   stride,
+                                   reinterpret_cast<const void *>(offset));
+        }
+    }
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
@@ -1434,34 +1553,38 @@ void init_path_tracer(Path_tracer_state &pt, const char *glsl_version)
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     pt.trace_program = create_forward_trace_program(glsl_version);
-    pt.loc_num_lines =
+    pt.loc_trace_num_lines =
         glGetUniformLocation(pt.trace_program.get(), "u_num_lines");
-    pt.loc_num_arcs =
+    pt.loc_trace_num_arcs =
         glGetUniformLocation(pt.trace_program.get(), "u_num_arcs");
-    pt.loc_num_parabolas =
+    pt.loc_trace_num_parabolas =
         glGetUniformLocation(pt.trace_program.get(), "u_num_parabolas");
-    pt.loc_segment_index =
+    pt.loc_trace_segment_index =
         glGetUniformLocation(pt.trace_program.get(), "u_segment_index");
-    pt.loc_global_segment_index =
+    pt.loc_trace_global_segment_index =
         glGetUniformLocation(pt.trace_program.get(), "u_global_segment_index");
 
     pt.segment_program = create_program(glsl_version,
                                         "shaders/rasterize_segment.vert",
                                         "shaders/rasterize_segment.frag");
-    pt.loc_view_position =
+    pt.loc_segment_view_position =
         glGetUniformLocation(pt.segment_program.get(), "u_view_position");
-    pt.loc_view_size =
+    pt.loc_segment_view_size =
         glGetUniformLocation(pt.segment_program.get(), "u_view_size");
-    pt.loc_viewport_size =
+    pt.loc_segment_viewport_size =
         glGetUniformLocation(pt.segment_program.get(), "u_viewport_size");
 
     create_transform_feedback_resources(pt);
 
+    pt.reduction_program = create_reduction_program(glsl_version);
+    create_reduction_resources(pt);
+
     pt.empty_vao = create_gl_object(glGenVertexArrays, glDeleteVertexArrays);
     pt.post_program = create_program(
         glsl_version, "shaders/fullscreen.vert", "shaders/post.frag");
-    pt.loc_exposure = glGetUniformLocation(pt.post_program.get(), "u_exposure");
-    pt.loc_num_samples =
+    pt.loc_post_exposure =
+        glGetUniformLocation(pt.post_program.get(), "u_exposure");
+    pt.loc_post_num_samples =
         glGetUniformLocation(pt.post_program.get(), "u_num_samples");
     glUseProgram(pt.post_program.get());
     glUniform1i(
@@ -1536,20 +1659,34 @@ void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
         pt.parabolas_changed = false;
     }
 
+    if (clear_image)
+    {
+        // FIXME: we actually need to force all paths to be killed, this
+        // probably has to be done via a uniform
+        glBindFramebuffer(GL_FRAMEBUFFER, pt.accumulation_fbo.get());
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        pt.segment_index = 0;
+        pt.num_samples = 0;
+    }
+
+    unsigned int src {};
+    unsigned int dst {};
+
     for (unsigned int i {0}; i < 32; ++i)
     {
-        const auto src = pt.tf_index;
-        const auto dst = 1 - src;
+        src = pt.tf_index;
+        dst = 1 - src;
 
         glUseProgram(pt.trace_program.get());
-        glUniform1ui(pt.loc_num_lines,
+        glUniform1ui(pt.loc_trace_num_lines,
                      static_cast<GLuint>(pt.scene.lines.size()));
-        glUniform1ui(pt.loc_num_arcs,
+        glUniform1ui(pt.loc_trace_num_arcs,
                      static_cast<GLuint>(pt.scene.arcs.size()));
-        glUniform1ui(pt.loc_num_parabolas,
+        glUniform1ui(pt.loc_trace_num_parabolas,
                      static_cast<GLuint>(pt.scene.parabolas.size()));
-        glUniform1ui(pt.loc_segment_index, i);
-        glUniform1ui(pt.loc_global_segment_index, pt.segment_index);
+        glUniform1ui(pt.loc_trace_segment_index, i);
+        glUniform1ui(pt.loc_trace_global_segment_index, pt.segment_index);
         glBindVertexArray(pt.trace_vaos[src].get());
         glBindTransformFeedback(GL_TRANSFORM_FEEDBACK,
                                 pt.transform_feedback.get());
@@ -1564,23 +1701,16 @@ void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
         glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
 
         glUseProgram(pt.segment_program.get());
-        glUniform2f(pt.loc_view_position, pt.scene.view_x, pt.scene.view_y);
         glUniform2f(
-            pt.loc_view_size, pt.scene.view_width, pt.scene.view_height);
-        glUniform2f(pt.loc_viewport_size,
+            pt.loc_segment_view_position, pt.scene.view_x, pt.scene.view_y);
+        glUniform2f(pt.loc_segment_view_size,
+                    pt.scene.view_width,
+                    pt.scene.view_height);
+        glUniform2f(pt.loc_segment_viewport_size,
                     static_cast<float>(pt.image_width),
                     static_cast<float>(pt.image_height));
         glBindVertexArray(pt.segment_vaos[dst].get());
         glBindFramebuffer(GL_FRAMEBUFFER, pt.accumulation_fbo.get());
-
-        if (0) // clear_image)
-        {
-            // FIXME: we actually need to force all paths to be killed, this
-            // probably has to be done via a uniform. And does clearing need to
-            // be inside the for loop ?
-            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
-        }
 
         // FIXME: some GL state updates can be done outside the loop
 
@@ -1647,11 +1777,49 @@ void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, pt.accumulation_image.get());
     glUseProgram(pt.post_program.get());
-    glUniform1f(pt.loc_exposure, pt.exposure);
-    glUniform1ui(pt.loc_num_samples, pt.num_samples);
+    glUniform1f(pt.loc_post_exposure, pt.exposure);
+    glUniform1ui(pt.loc_post_num_samples, pt.num_samples);
     glBindVertexArray(pt.empty_vao.get());
     glViewport(0, 0, pt.image_width, pt.image_height);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+
+#if 1
+    glUseProgram(pt.reduction_program.get());
+    glBindVertexArray(pt.reduction_vaos[dst].get());
+    // FIXME: can we actually just use one single transform feedback object? We
+    // don't seem to be using it in any specific way
+    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK,
+                            pt.reduction_transform_feedback.get());
+    glBindBufferBase(
+        GL_TRANSFORM_FEEDBACK_BUFFER, 0, pt.reduction_buffer.get());
+    glEnable(GL_RASTERIZER_DISCARD);
+    glBeginTransformFeedback(GL_POINTS);
+    glDrawArrays(
+        GL_POINTS, 0, static_cast<GLsizei>(num_paths / reduction_factor));
+    glEndTransformFeedback();
+    glDisable(GL_RASTERIZER_DISCARD);
+    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
+    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+
+    std::vector<std::uint32_t> path_counts(num_paths / reduction_factor);
+    glFinish();
+    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, pt.reduction_buffer.get());
+    glGetBufferSubData(
+        GL_TRANSFORM_FEEDBACK_BUFFER,
+        0,
+        static_cast<GLsizeiptr>(path_counts.size() * sizeof(std::uint32_t)),
+        path_counts.data());
+    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
+    std::print("Path counts size = {}  {{", path_counts.size());
+    for (std::size_t i {0}; i < 5; ++i)
+        std::print("{}, ", path_counts[i]);
+    std::println("...}}");
+    const auto total_samples =
+        std::accumulate(path_counts.cbegin(), path_counts.cend(), 0);
+    std::println(
+        "total_samples={} pt.num_samples={}", total_samples, pt.num_samples);
+
+#endif
 }
 
 void init_application(Application_state &app)
@@ -2525,9 +2693,9 @@ void run()
         create_scene(path_tracer.image_width, path_tracer.image_height);
     scene_changed(path_tracer);
 
-    for (int i {0}; i < 100; ++i)
+    for (int i {0}; i < 10; ++i)
     {
-        trace_paths(path_tracer, 256 * 1024);
+        trace_paths(path_tracer, 64 * 1024);
     }
 
     save_as_png("test.png",
