@@ -466,20 +466,57 @@ void load_gl_functions()
 }
 
 #ifndef __EMSCRIPTEN__
-void APIENTRY gl_debug_callback([[maybe_unused]] GLenum source,
+void APIENTRY gl_debug_callback(GLenum source,
                                 GLenum type,
-                                [[maybe_unused]] GLuint id,
+                                GLuint id,
                                 GLenum severity,
                                 [[maybe_unused]] GLsizei length,
                                 const GLchar *message,
                                 [[maybe_unused]] const void *user_param)
 {
-    if (type == GL_DEBUG_TYPE_OTHER ||
+    if (source == GL_DEBUG_SOURCE_API && type == GL_DEBUG_TYPE_OTHER &&
         severity == GL_DEBUG_SEVERITY_NOTIFICATION)
     {
         return;
     }
-    std::cerr << message << '\n';
+
+    // Warning that the transform feedback reduction buffer is being copied from
+    // video memory to host memory
+    if (source == GL_DEBUG_SOURCE_API && type == GL_DEBUG_TYPE_PERFORMANCE &&
+        id == 131186)
+    {
+        return;
+    }
+
+    const auto type_str = [type]
+    {
+        switch (type)
+        {
+        case GL_DEBUG_TYPE_ERROR: return "ERROR";
+        case GL_DEBUG_TYPE_DEPRECATED_BEHAVIOR: return "DEPRECATED_BEHAVIOR";
+        case GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR: return "UNDEFINED_BEHAVIOR";
+        case GL_DEBUG_TYPE_PORTABILITY: return "PORTABILITY";
+        case GL_DEBUG_TYPE_PERFORMANCE: return "PERFORMANCE";
+        case GL_DEBUG_TYPE_OTHER: return "OTHER";
+        case GL_DEBUG_TYPE_MARKER: return "MARKER";
+        case GL_DEBUG_TYPE_PUSH_GROUP: return "PUSH_GROUP";
+        case GL_DEBUG_TYPE_POP_GROUP: return "POP_GROUP";
+        default: return "";
+        }
+    }();
+    const auto severity_str = [severity]
+    {
+        switch (severity)
+        {
+        case GL_DEBUG_SEVERITY_HIGH: return "HIGH";
+        case GL_DEBUG_SEVERITY_MEDIUM: return "MEDIUM";
+        case GL_DEBUG_SEVERITY_LOW: return "LOW";
+        case GL_DEBUG_SEVERITY_NOTIFICATION: return "NOTIFICATION";
+        default: return "";
+        }
+    }();
+
+    std::cerr << std::format("[{}][{}] {}\n", type_str, severity_str, message);
 }
 #endif
 
@@ -1166,7 +1203,7 @@ void create_reduction_resources(Path_tracer_state &pt)
         sizeof(std::uint32_t));
     glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, pt.reduction_buffer.get());
     glBufferData(
-        GL_TRANSFORM_FEEDBACK_BUFFER, buffer_size, nullptr, GL_DYNAMIC_COPY);
+        GL_TRANSFORM_FEEDBACK_BUFFER, buffer_size, nullptr, GL_DYNAMIC_READ);
 
     pt.reduction_vao =
         create_gl_object(glGenVertexArrays, glDeleteVertexArrays);
@@ -1793,6 +1830,53 @@ void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
     glBindVertexArray(pt.empty_vao.get());
     glViewport(0, 0, pt.image_width, pt.image_height);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+[[nodiscard]] std::uint32_t sum_path_counts(Path_tracer_state &pt,
+                                            std::uint32_t num_paths)
+{
+    // FIXME: this should be pre-allocated
+    std::vector<std::uint32_t> path_counts(num_paths /
+                                           path_count_reduction_factor);
+    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, pt.reduction_buffer.get());
+
+    const auto get_buffer_sub_data =
+        [](GLenum target, GLintptr offset, GLsizeiptr size, void *data)
+    {
+#ifdef __EMSCRIPTEN__
+        if (size == 0)
+            return;
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdollar-in-identifier-extension"
+        EM_ASM(
+            { GLctx.getBufferSubData($0, $1, HEAPU8, $3 >>> 0, $2); },
+            target,
+            offset,
+            size,
+            data);
+#pragma clang diagnostic pop
+#else
+        glGetBufferSubData(target, offset, size, data);
+#endif
+    };
+
+    get_buffer_sub_data(
+        GL_TRANSFORM_FEEDBACK_BUFFER,
+        0,
+        static_cast<GLsizeiptr>(path_counts.size() * sizeof(std::uint32_t)),
+        path_counts.data());
+
+    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
+
+#if 1
+    std::print("Path counts: size={}  {{", path_counts.size());
+    for (std::size_t i {0}; i < 5; ++i)
+        std::print("{}, ", path_counts[i]);
+    std::println("...}}");
+#endif
+
+    return std::reduce(path_counts.cbegin(), path_counts.cend());
 }
 
 void init_application(Application_state &app)
@@ -2536,31 +2620,12 @@ void main_loop_update(Application_state &app)
 
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
-    // Read path counts
     // Must ideally be done just before swapping buffers
     // Could also be done at the start of next frame
-    {
-        std::vector<std::uint32_t> path_counts(num_paths /
-                                               path_count_reduction_factor);
-        glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,
-                     app.path_tracer.reduction_buffer.get());
-        glGetBufferSubData(
-            GL_TRANSFORM_FEEDBACK_BUFFER,
-            0,
-            static_cast<GLsizeiptr>(path_counts.size() * sizeof(std::uint32_t)),
-            path_counts.data());
-        glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
-
-        std::print("Path counts size = {}  {{", path_counts.size());
-        for (std::size_t i {0}; i < 5; ++i)
-            std::print("{}, ", path_counts[i]);
-        std::println("...}}");
-        const auto total_samples =
-            std::reduce(path_counts.cbegin(), path_counts.cend());
-        std::println("total_samples={} pt.num_samples={}",
-                     total_samples,
-                     app.path_tracer.num_samples);
-    }
+    const auto path_count = sum_path_counts(app.path_tracer, num_paths);
+    std::println("path_count={} pt.num_samples={}",
+                 path_count,
+                 app.path_tracer.num_samples);
 
     // FIXME: This changes CPU frame time measurement behaviour, since with
     // Emscripten vsync is done outside the main loop function. We should align

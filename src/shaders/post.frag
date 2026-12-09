@@ -90,7 +90,7 @@ vec3 sample_count_color(float sample_count)
 void main()
 {
     vec4 accum = texelFetch(accumulation_image, ivec2(gl_FragCoord.xy), 0);
-    vec3 color = accum.rgb / u_num_samples;
+    vec3 color = accum.rgb / float(u_num_samples);
 #if 1
     frag_color = vec4(tone_map(color * exp2(u_exposure)), 1.0);
 #else
