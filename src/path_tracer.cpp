@@ -56,7 +56,7 @@ constexpr std::size_t max_parabolas {256};
 constexpr std::size_t max_ubo_size {16'384};
 constexpr std::size_t max_parallel_segments {256 * 1024};
 // This can't be changed unless we also change the reduction shader
-constexpr unsigned int reduction_factor {4};
+constexpr unsigned int path_count_reduction_factor {4};
 
 static_assert(max_surfaces * sizeof(Surface) <= max_ubo_size);
 static_assert(max_volumes * sizeof(Volume) <= max_ubo_size);
@@ -314,9 +314,8 @@ struct Path_tracer_state
     std::array<Unique_handle<GLuint, GL_array_deleter>, 2> segment_vaos;
 
     Unique_handle<GLuint, GL_deleter> reduction_program;
-    Unique_handle<GLuint, GL_array_deleter> reduction_transform_feedback;
     Unique_handle<GLuint, GL_array_deleter> reduction_buffer;
-    std::array<Unique_handle<GLuint, GL_array_deleter>, 2> reduction_vaos;
+    Unique_handle<GLuint, GL_array_deleter> reduction_vao;
 
     Unique_handle<GLuint, GL_array_deleter> empty_vao;
     Unique_handle<GLuint, GL_deleter> post_program;
@@ -1157,39 +1156,36 @@ void main() {
 
 void create_reduction_resources(Path_tracer_state &pt)
 {
-    pt.reduction_transform_feedback =
-        create_gl_object(glGenTransformFeedbacks, glDeleteTransformFeedbacks);
-
-    constexpr auto stride = sizeof(Path_record) * reduction_factor;
+    constexpr auto stride = sizeof(Path_record) * path_count_reduction_factor;
     // The maximum stride of vertex attributes is 255 in WebGL2
     static_assert(stride <= 255);
 
     pt.reduction_buffer = create_gl_object(glGenBuffers, glDeleteBuffers);
     const auto buffer_size = static_cast<GLsizeiptr>(
-        max_parallel_segments / reduction_factor * sizeof(std::uint32_t));
+        max_parallel_segments / path_count_reduction_factor *
+        sizeof(std::uint32_t));
     glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, pt.reduction_buffer.get());
     glBufferData(
         GL_TRANSFORM_FEEDBACK_BUFFER, buffer_size, nullptr, GL_DYNAMIC_COPY);
 
-    pt.reduction_vaos = {
-        create_gl_object(glGenVertexArrays, glDeleteVertexArrays),
-        create_gl_object(glGenVertexArrays, glDeleteVertexArrays)};
+    pt.reduction_vao =
+        create_gl_object(glGenVertexArrays, glDeleteVertexArrays);
 
-    for (unsigned int i {0}; i < 2; ++i)
+    glBindVertexArray(pt.reduction_vao.get());
+    // FIXME: double check this
+    // Final dst buffer is index 0
+    glBindBuffer(GL_ARRAY_BUFFER, pt.tf_buffers[0].get());
+    for (unsigned int attrib_i {0}; attrib_i < path_count_reduction_factor;
+         ++attrib_i)
     {
-        glBindVertexArray(pt.reduction_vaos[i].get());
-        glBindBuffer(GL_ARRAY_BUFFER, pt.tf_buffers[i].get());
-        for (unsigned int attrib_i {0}; attrib_i < reduction_factor; ++attrib_i)
-        {
-            glEnableVertexAttribArray(attrib_i);
-            const auto offset = attrib_i * sizeof(Path_record) +
-                                offsetof(Path_record, num_paths);
-            glVertexAttribIPointer(attrib_i,
-                                   1,
-                                   GL_UNSIGNED_INT,
-                                   stride,
-                                   reinterpret_cast<const void *>(offset));
-        }
+        glEnableVertexAttribArray(attrib_i);
+        const auto offset =
+            attrib_i * sizeof(Path_record) + offsetof(Path_record, num_paths);
+        glVertexAttribIPointer(attrib_i,
+                               1,
+                               GL_UNSIGNED_INT,
+                               stride,
+                               reinterpret_cast<const void *>(offset));
     }
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -1670,13 +1666,13 @@ void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
         pt.num_samples = 0;
     }
 
-    unsigned int src {};
-    unsigned int dst {};
+    constexpr unsigned int segment_passes_per_frame {32};
+    static_assert((segment_passes_per_frame & 1) == 0, "must be even");
 
-    for (unsigned int i {0}; i < 32; ++i)
+    for (unsigned int i {0}; i < segment_passes_per_frame; ++i)
     {
-        src = pt.tf_index;
-        dst = 1 - src;
+        const auto src = pt.tf_index;
+        const auto dst = 1 - src;
 
         glUseProgram(pt.trace_program.get());
         glUniform1ui(pt.loc_trace_num_lines,
@@ -1772,6 +1768,21 @@ void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
 
     pt.num_samples += num_paths;
 
+    glUseProgram(pt.reduction_program.get());
+    glBindVertexArray(pt.reduction_vao.get());
+    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, pt.transform_feedback.get());
+    glBindBufferBase(
+        GL_TRANSFORM_FEEDBACK_BUFFER, 0, pt.reduction_buffer.get());
+    glEnable(GL_RASTERIZER_DISCARD);
+    glBeginTransformFeedback(GL_POINTS);
+    glDrawArrays(GL_POINTS,
+                 0,
+                 static_cast<GLsizei>(num_paths / path_count_reduction_factor));
+    glEndTransformFeedback();
+    glDisable(GL_RASTERIZER_DISCARD);
+    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
+    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+
     // Post processing
     glBindFramebuffer(GL_FRAMEBUFFER, pt.target_fbo.get());
     glActiveTexture(GL_TEXTURE0);
@@ -1782,44 +1793,6 @@ void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
     glBindVertexArray(pt.empty_vao.get());
     glViewport(0, 0, pt.image_width, pt.image_height);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-
-#if 1
-    glUseProgram(pt.reduction_program.get());
-    glBindVertexArray(pt.reduction_vaos[dst].get());
-    // FIXME: can we actually just use one single transform feedback object? We
-    // don't seem to be using it in any specific way
-    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK,
-                            pt.reduction_transform_feedback.get());
-    glBindBufferBase(
-        GL_TRANSFORM_FEEDBACK_BUFFER, 0, pt.reduction_buffer.get());
-    glEnable(GL_RASTERIZER_DISCARD);
-    glBeginTransformFeedback(GL_POINTS);
-    glDrawArrays(
-        GL_POINTS, 0, static_cast<GLsizei>(num_paths / reduction_factor));
-    glEndTransformFeedback();
-    glDisable(GL_RASTERIZER_DISCARD);
-    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
-    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
-
-    std::vector<std::uint32_t> path_counts(num_paths / reduction_factor);
-    glFinish();
-    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, pt.reduction_buffer.get());
-    glGetBufferSubData(
-        GL_TRANSFORM_FEEDBACK_BUFFER,
-        0,
-        static_cast<GLsizeiptr>(path_counts.size() * sizeof(std::uint32_t)),
-        path_counts.data());
-    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
-    std::print("Path counts size = {}  {{", path_counts.size());
-    for (std::size_t i {0}; i < 5; ++i)
-        std::print("{}, ", path_counts[i]);
-    std::println("...}}");
-    const auto total_samples =
-        std::accumulate(path_counts.cbegin(), path_counts.cend(), 0);
-    std::println(
-        "total_samples={} pt.num_samples={}", total_samples, pt.num_samples);
-
-#endif
 }
 
 void init_application(Application_state &app)
@@ -2487,7 +2460,8 @@ void main_loop_update(Application_state &app)
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    trace_paths(app.path_tracer, 16 * 1024);
+    constexpr unsigned int num_paths {16 * 1024};
+    trace_paths(app.path_tracer, num_paths);
 
     glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
 
@@ -2561,6 +2535,32 @@ void main_loop_update(Application_state &app)
 #endif
 
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+    // Read path counts
+    // Must ideally be done just before swapping buffers
+    // Could also be done at the start of next frame
+    {
+        std::vector<std::uint32_t> path_counts(num_paths /
+                                               path_count_reduction_factor);
+        glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER,
+                     app.path_tracer.reduction_buffer.get());
+        glGetBufferSubData(
+            GL_TRANSFORM_FEEDBACK_BUFFER,
+            0,
+            static_cast<GLsizeiptr>(path_counts.size() * sizeof(std::uint32_t)),
+            path_counts.data());
+        glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
+
+        std::print("Path counts size = {}  {{", path_counts.size());
+        for (std::size_t i {0}; i < 5; ++i)
+            std::print("{}, ", path_counts[i]);
+        std::println("...}}");
+        const auto total_samples =
+            std::reduce(path_counts.cbegin(), path_counts.cend());
+        std::println("total_samples={} pt.num_samples={}",
+                     total_samples,
+                     app.path_tracer.num_samples);
+    }
 
     // FIXME: This changes CPU frame time measurement behaviour, since with
     // Emscripten vsync is done outside the main loop function. We should align
