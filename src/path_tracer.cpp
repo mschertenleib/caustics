@@ -1660,11 +1660,12 @@ void scene_changed(Path_tracer_state &pt)
     pt.parabolas_changed = true;
 }
 
-void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
+void trace_paths(Path_tracer_state &pt,
+                 std::uint32_t num_paths,
+                 bool clear_image)
 {
-    const auto clear_image = pt.surfaces_changed || pt.volumes_changed ||
-                             pt.lines_changed || pt.arcs_changed ||
-                             pt.parabolas_changed;
+    clear_image = clear_image || pt.surfaces_changed || pt.volumes_changed ||
+                  pt.lines_changed || pt.arcs_changed || pt.parabolas_changed;
 
     if (pt.surfaces_changed)
     {
@@ -1694,8 +1695,6 @@ void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
 
     if (clear_image)
     {
-        // FIXME: we actually need to force all paths to be killed, this
-        // probably has to be done via a uniform
         glBindFramebuffer(GL_FRAMEBUFFER, pt.accumulation_fbo.get());
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -2532,6 +2531,11 @@ void main_loop_update(Application_state &app)
         parabolas_changed)
     {
         app.sample_index = 0;
+        app.path_tracer.surfaces_changed = surfaces_changed;
+        app.path_tracer.volumes_changed = volumes_changed;
+        app.path_tracer.lines_changed = lines_changed;
+        app.path_tracer.arcs_changed = arcs_changed;
+        app.path_tracer.parabolas_changed = parabolas_changed;
     }
 
 #ifndef __EMSCRIPTEN__
@@ -2545,7 +2549,8 @@ void main_loop_update(Application_state &app)
     glClear(GL_COLOR_BUFFER_BIT);
 
     constexpr unsigned int num_paths {16 * 1024};
-    trace_paths(app.path_tracer, num_paths);
+    trace_paths(app.path_tracer, num_paths, app.sample_index == 0);
+    app.sample_index += num_paths;
 
     glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
 

@@ -21,6 +21,10 @@ out vec3 tf_color;
 uniform uint u_segment_index;
 uniform uint u_global_segment_index;
 
+// TODO: we probably need a u_target_invocations, which we can use as a signal to
+// not spawn new paths when gl_VertexID >= u_target_invocations, and we can set
+// u_target_invocations to 0 when stopping completely
+
 
 void main()
 {
@@ -39,6 +43,14 @@ void main()
         tf_wavelength = 380.0 + random(rng_state) * 400.0;
         tf_throughput = 1.0;
         tf_alive = 1u;
+        if (u_global_segment_index == 0u)
+        {
+            tf_num_paths = 0u;
+        }
+        else
+        {
+            tf_num_paths = a_num_paths;
+        }
     }
     else if (a_alive == 1u)
     {
@@ -46,6 +58,8 @@ void main()
         direction = a_ray_direction;
         tf_wavelength = a_wavelength;
         tf_throughput = a_throughput;
+        tf_alive = 1u;
+        tf_num_paths = a_num_paths;
     }
     else
     {
@@ -60,9 +74,7 @@ void main()
         tf_color = vec3(0.0);
         return;
     }
-
-    tf_alive = 1u;
-    tf_num_paths = a_num_paths;
+    
     tf_segment_start = origin;
     tf_color = xyz_to_rgb(tf_throughput * cie_1931_cmf_xyz(tf_wavelength)); // FIXME
 
