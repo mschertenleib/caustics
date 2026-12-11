@@ -55,7 +55,6 @@ constexpr std::size_t max_arcs {256};
 constexpr std::size_t max_parabolas {256};
 constexpr std::size_t max_ubo_size {16'384};
 constexpr std::size_t max_parallel_segments {256 * 1024};
-// This can't be changed unless we also change the reduction shader
 constexpr unsigned int path_count_reduction_factor {4};
 
 static_assert(max_surfaces * sizeof(Surface) <= max_ubo_size);
@@ -300,8 +299,8 @@ struct Path_tracer_state
     GLint loc_trace_num_lines;
     GLint loc_trace_num_arcs;
     GLint loc_trace_num_parabolas;
-    GLint loc_trace_segment_index;
-    GLint loc_trace_global_segment_index;
+    GLint loc_trace_pass_index;
+    GLint loc_trace_global_pass_index;
 
     Unique_handle<GLuint, GL_deleter> segment_program;
     GLint loc_segment_view_position;
@@ -316,6 +315,7 @@ struct Path_tracer_state
     Unique_handle<GLuint, GL_deleter> reduction_program;
     Unique_handle<GLuint, GL_array_deleter> reduction_buffer;
     Unique_handle<GLuint, GL_array_deleter> reduction_vao;
+    std::vector<std::uint32_t> reduction_path_counts;
 
     Unique_handle<GLuint, GL_array_deleter> empty_vao;
     Unique_handle<GLuint, GL_deleter> post_program;
@@ -327,11 +327,6 @@ struct Path_tracer_state
     Unique_handle<GLuint, GL_array_deleter> lines_ubo;
     Unique_handle<GLuint, GL_array_deleter> arcs_ubo;
     Unique_handle<GLuint, GL_array_deleter> parabolas_ubo;
-    bool surfaces_changed;
-    bool volumes_changed;
-    bool lines_changed;
-    bool arcs_changed;
-    bool parabolas_changed;
 
     GLsizei image_width;
     GLsizei image_height;
@@ -342,8 +337,8 @@ struct Path_tracer_state
 
     Scene scene;
 
-    std::uint32_t tf_index;
-    std::uint32_t segment_index;
+    std::uint32_t tf_slot;
+    std::uint32_t global_pass_index;
     std::uint32_t num_samples;
     float exposure;
 };
@@ -1226,6 +1221,9 @@ void create_reduction_resources(Path_tracer_state &pt)
     }
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    pt.reduction_path_counts.resize(max_parallel_segments /
+                                    path_count_reduction_factor);
 }
 
 #ifdef __EMSCRIPTEN__
@@ -1592,10 +1590,10 @@ void init_path_tracer(Path_tracer_state &pt, const char *glsl_version)
         glGetUniformLocation(pt.trace_program.get(), "u_num_arcs");
     pt.loc_trace_num_parabolas =
         glGetUniformLocation(pt.trace_program.get(), "u_num_parabolas");
-    pt.loc_trace_segment_index =
-        glGetUniformLocation(pt.trace_program.get(), "u_segment_index");
-    pt.loc_trace_global_segment_index =
-        glGetUniformLocation(pt.trace_program.get(), "u_global_segment_index");
+    pt.loc_trace_pass_index =
+        glGetUniformLocation(pt.trace_program.get(), "u_pass_index");
+    pt.loc_trace_global_pass_index =
+        glGetUniformLocation(pt.trace_program.get(), "u_global_pass_index");
 
     pt.segment_program = create_program(glsl_version,
                                         "shaders/rasterize_segment.vert",
@@ -1651,65 +1649,80 @@ void init_path_tracer(Path_tracer_state &pt, const char *glsl_version)
     pt.target_fbo = create_framebuffer(pt.target_image.get());
 }
 
-void scene_changed(Path_tracer_state &pt)
+void reset_render(Path_tracer_state &pt)
 {
-    pt.surfaces_changed = true;
-    pt.volumes_changed = true;
-    pt.lines_changed = true;
-    pt.arcs_changed = true;
-    pt.parabolas_changed = true;
+    glBindFramebuffer(GL_FRAMEBUFFER, pt.accumulation_fbo.get());
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    pt.global_pass_index = 0;
+    pt.num_samples = 0;
 }
 
-void trace_paths(Path_tracer_state &pt,
-                 std::uint32_t num_paths,
-                 bool clear_image)
+[[nodiscard]] std::uint32_t sum_path_counts(Path_tracer_state &pt,
+                                            std::uint32_t num_paths)
 {
-    clear_image = clear_image || pt.surfaces_changed || pt.volumes_changed ||
-                  pt.lines_changed || pt.arcs_changed || pt.parabolas_changed;
+    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, pt.reduction_buffer.get());
 
-    if (pt.surfaces_changed)
+    const auto get_buffer_sub_data =
+        [](GLenum target, GLintptr offset, GLsizeiptr size, void *data)
     {
-        upload_uniform_buffer(pt.surfaces_ubo.get(), pt.scene.surfaces);
-        pt.surfaces_changed = false;
-    }
-    if (pt.volumes_changed)
-    {
-        upload_uniform_buffer(pt.volumes_ubo.get(), pt.scene.volumes);
-        pt.volumes_changed = false;
-    }
-    if (pt.lines_changed)
-    {
-        upload_uniform_buffer(pt.lines_ubo.get(), pt.scene.lines);
-        pt.lines_changed = false;
-    }
-    if (pt.arcs_changed)
-    {
-        upload_uniform_buffer(pt.arcs_ubo.get(), pt.scene.arcs);
-        pt.arcs_changed = false;
-    }
-    if (pt.parabolas_changed)
-    {
-        upload_uniform_buffer(pt.parabolas_ubo.get(), pt.scene.parabolas);
-        pt.parabolas_changed = false;
-    }
+#ifdef __EMSCRIPTEN__
+        if (size == 0)
+            return;
 
-    if (clear_image)
-    {
-        glBindFramebuffer(GL_FRAMEBUFFER, pt.accumulation_fbo.get());
-        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        pt.segment_index = 0;
-        pt.num_samples = 0;
-    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdollar-in-identifier-extension"
+        EM_ASM(
+            { GLctx.getBufferSubData($0, $1, HEAPU8, $3 >>> 0, $2); },
+            target,
+            offset,
+            size,
+            data);
+#pragma clang diagnostic pop
+#else
+        glGetBufferSubData(target, offset, size, data);
+#endif
+    };
+
+    const auto num_reduced_counts = num_paths / path_count_reduction_factor;
+
+    get_buffer_sub_data(
+        GL_TRANSFORM_FEEDBACK_BUFFER,
+        0,
+        static_cast<GLsizeiptr>(num_reduced_counts * sizeof(std::uint32_t)),
+        pt.reduction_path_counts.data());
+
+    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
+
+#if 1
+    std::print("Reduced path counts: size={}  {{", num_reduced_counts);
+    for (std::size_t i {0}; i < 5; ++i)
+        std::print("{}, ", pt.reduction_path_counts[i]);
+    std::println("...}}");
+#endif
+
+    return std::reduce(pt.reduction_path_counts.cbegin(),
+                       pt.reduction_path_counts.cbegin() + num_reduced_counts);
+}
+
+void trace_paths(Path_tracer_state &pt, std::uint32_t num_paths)
+{
+    // FIXME: we probably want to enforce this differently?
+    assert(num_paths <= max_parallel_segments);
+    assert(num_paths % path_count_reduction_factor == 0);
 
     constexpr unsigned int segment_passes_per_frame {32};
     static_assert((segment_passes_per_frame & 1) == 0, "must be even");
 
+    glBlendFunc(GL_ONE, GL_ONE);
+
     for (unsigned int i {0}; i < segment_passes_per_frame; ++i)
     {
-        const auto src = pt.tf_index;
+        const auto src = pt.tf_slot;
         const auto dst = 1 - src;
 
+        // Trace path segments
         glUseProgram(pt.trace_program.get());
         glUniform1ui(pt.loc_trace_num_lines,
                      static_cast<GLuint>(pt.scene.lines.size()));
@@ -1717,8 +1730,8 @@ void trace_paths(Path_tracer_state &pt,
                      static_cast<GLuint>(pt.scene.arcs.size()));
         glUniform1ui(pt.loc_trace_num_parabolas,
                      static_cast<GLuint>(pt.scene.parabolas.size()));
-        glUniform1ui(pt.loc_trace_segment_index, i);
-        glUniform1ui(pt.loc_trace_global_segment_index, pt.segment_index);
+        glUniform1ui(pt.loc_trace_pass_index, i);
+        glUniform1ui(pt.loc_trace_global_pass_index, pt.global_pass_index);
         glBindVertexArray(pt.trace_vaos[src].get());
         glBindTransformFeedback(GL_TRANSFORM_FEEDBACK,
                                 pt.transform_feedback.get());
@@ -1729,9 +1742,10 @@ void trace_paths(Path_tracer_state &pt,
         glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(num_paths));
         glEndTransformFeedback();
         glDisable(GL_RASTERIZER_DISCARD);
-        glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
         glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+        glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
 
+        // Rasterize path segments
         glUseProgram(pt.segment_program.get());
         glUniform2f(
             pt.loc_segment_view_position, pt.scene.view_x, pt.scene.view_y);
@@ -1743,16 +1757,9 @@ void trace_paths(Path_tracer_state &pt,
                     static_cast<float>(pt.image_height));
         glBindVertexArray(pt.segment_vaos[dst].get());
         glBindFramebuffer(GL_FRAMEBUFFER, pt.accumulation_fbo.get());
-
-        // FIXME: some GL state updates can be done outside the loop
-
-        glBlendFunc(GL_ONE, GL_ONE);
-
         glViewport(0, 0, pt.image_width, pt.image_height);
         glDrawArraysInstanced(
             GL_TRIANGLES, 0, 6, static_cast<GLsizei>(num_paths));
-
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
 #if 0
         const auto print_record = [&](const char *name,
@@ -1798,12 +1805,13 @@ void trace_paths(Path_tracer_state &pt,
         print_record("dst", dst, 7);
 #endif
 
-        pt.tf_index = 1 - pt.tf_index;
-        ++pt.segment_index;
+        pt.tf_slot = 1 - pt.tf_slot;
+        ++pt.global_pass_index;
     }
 
-    pt.num_samples += num_paths;
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
+    // Path count sum reduction
     glUseProgram(pt.reduction_program.get());
     glBindVertexArray(pt.reduction_vao.get());
     glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, pt.transform_feedback.get());
@@ -1818,6 +1826,7 @@ void trace_paths(Path_tracer_state &pt,
     glDisable(GL_RASTERIZER_DISCARD);
     glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
     glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+    pt.num_samples = sum_path_counts(pt, num_paths);
 
     // Post processing
     glBindFramebuffer(GL_FRAMEBUFFER, pt.target_fbo.get());
@@ -1829,53 +1838,6 @@ void trace_paths(Path_tracer_state &pt,
     glBindVertexArray(pt.empty_vao.get());
     glViewport(0, 0, pt.image_width, pt.image_height);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-}
-
-[[nodiscard]] std::uint32_t sum_path_counts(Path_tracer_state &pt,
-                                            std::uint32_t num_paths)
-{
-    // FIXME: this should be pre-allocated
-    std::vector<std::uint32_t> path_counts(num_paths /
-                                           path_count_reduction_factor);
-    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, pt.reduction_buffer.get());
-
-    const auto get_buffer_sub_data =
-        [](GLenum target, GLintptr offset, GLsizeiptr size, void *data)
-    {
-#ifdef __EMSCRIPTEN__
-        if (size == 0)
-            return;
-
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdollar-in-identifier-extension"
-        EM_ASM(
-            { GLctx.getBufferSubData($0, $1, HEAPU8, $3 >>> 0, $2); },
-            target,
-            offset,
-            size,
-            data);
-#pragma clang diagnostic pop
-#else
-        glGetBufferSubData(target, offset, size, data);
-#endif
-    };
-
-    get_buffer_sub_data(
-        GL_TRANSFORM_FEEDBACK_BUFFER,
-        0,
-        static_cast<GLsizeiptr>(path_counts.size() * sizeof(std::uint32_t)),
-        path_counts.data());
-
-    glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
-
-#if 1
-    std::print("Path counts: size={}  {{", path_counts.size());
-    for (std::size_t i {0}; i < 5; ++i)
-        std::print("{}, ", path_counts[i]);
-    std::println("...}}");
-#endif
-
-    return std::reduce(path_counts.cbegin(), path_counts.cend());
 }
 
 void init_application(Application_state &app)
@@ -1992,7 +1954,16 @@ void init_application(Application_state &app)
     init_path_tracer(app.path_tracer, glsl_version);
     app.path_tracer.scene =
         create_scene(app.path_tracer.image_width, app.path_tracer.image_height);
-    scene_changed(app.path_tracer);
+    upload_uniform_buffer(app.path_tracer.surfaces_ubo.get(),
+                          app.path_tracer.scene.surfaces);
+    upload_uniform_buffer(app.path_tracer.volumes_ubo.get(),
+                          app.path_tracer.scene.volumes);
+    upload_uniform_buffer(app.path_tracer.lines_ubo.get(),
+                          app.path_tracer.scene.lines);
+    upload_uniform_buffer(app.path_tracer.arcs_ubo.get(),
+                          app.path_tracer.scene.arcs);
+    upload_uniform_buffer(app.path_tracer.parabolas_ubo.get(),
+                          app.path_tracer.scene.parabolas);
 
 #ifndef __EMSCRIPTEN__
     app.query_start = create_gl_object(glGenQueries, glDeleteQueries);
@@ -2527,17 +2498,6 @@ void main_loop_update(Application_state &app)
 
     ImGui::Render();
 
-    if (surfaces_changed || volumes_changed || lines_changed || arcs_changed ||
-        parabolas_changed)
-    {
-        app.sample_index = 0;
-        app.path_tracer.surfaces_changed = surfaces_changed;
-        app.path_tracer.volumes_changed = volumes_changed;
-        app.path_tracer.lines_changed = lines_changed;
-        app.path_tracer.arcs_changed = arcs_changed;
-        app.path_tracer.parabolas_changed = parabolas_changed;
-    }
-
 #ifndef __EMSCRIPTEN__
     if (app.auto_workload)
     {
@@ -2548,8 +2508,45 @@ void main_loop_update(Application_state &app)
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
+    if (surfaces_changed || volumes_changed || lines_changed || arcs_changed ||
+        parabolas_changed)
+    {
+        app.sample_index = 0;
+    }
+
+    if (surfaces_changed)
+    {
+        upload_uniform_buffer(app.path_tracer.surfaces_ubo.get(),
+                              app.path_tracer.scene.surfaces);
+    }
+    if (volumes_changed)
+    {
+        upload_uniform_buffer(app.path_tracer.volumes_ubo.get(),
+                              app.path_tracer.scene.volumes);
+    }
+    if (lines_changed)
+    {
+        upload_uniform_buffer(app.path_tracer.lines_ubo.get(),
+                              app.path_tracer.scene.lines);
+    }
+    if (arcs_changed)
+    {
+        upload_uniform_buffer(app.path_tracer.arcs_ubo.get(),
+                              app.path_tracer.scene.arcs);
+    }
+    if (parabolas_changed)
+    {
+        upload_uniform_buffer(app.path_tracer.parabolas_ubo.get(),
+                              app.path_tracer.scene.parabolas);
+    }
+
+    if (app.sample_index == 0)
+    {
+        reset_render(app.path_tracer);
+    }
+
     constexpr unsigned int num_paths {16 * 1024};
-    trace_paths(app.path_tracer, num_paths, app.sample_index == 0);
+    trace_paths(app.path_tracer, num_paths);
     app.sample_index += num_paths;
 
     glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
@@ -2624,13 +2621,6 @@ void main_loop_update(Application_state &app)
 #endif
 
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-
-    // Must ideally be done just before swapping buffers
-    // Could also be done at the start of next frame
-    const auto path_count = sum_path_counts(app.path_tracer, num_paths);
-    std::println("path_count={} pt.num_samples={}",
-                 path_count,
-                 app.path_tracer.num_samples);
 
     // FIXME: This changes CPU frame time measurement behaviour, since with
     // Emscripten vsync is done outside the main loop function. We should align

@@ -18,8 +18,8 @@ out vec2 tf_segment_start;
 out vec2 tf_segment_end;
 out vec3 tf_color;
 
-uniform uint u_segment_index;
-uniform uint u_global_segment_index;
+uniform uint u_pass_index;
+uniform uint u_global_pass_index;
 
 // TODO: we probably need a u_target_invocations, which we can use as a signal to
 // not spawn new paths when gl_VertexID >= u_target_invocations, and we can set
@@ -30,11 +30,11 @@ void main()
 {
     gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
 
-    uint rng_state = hash(uint(gl_VertexID)) ^ hash(u_global_segment_index);
+    uint rng_state = hash(uint(gl_VertexID)) ^ hash(u_global_pass_index);
     
     vec2 origin;
     vec2 direction;
-    if (u_segment_index == 0u)
+    if (u_pass_index == 0u)
     {
         origin = vec2(0.8, 0.5);
         float angle = 2.0 * PI * random(rng_state);
@@ -43,7 +43,7 @@ void main()
         tf_wavelength = 380.0 + random(rng_state) * 400.0;
         tf_throughput = 1.0;
         tf_alive = 1u;
-        if (u_global_segment_index == 0u)
+        if (u_global_pass_index == 0u)
         {
             tf_num_paths = 0u;
         }
@@ -105,7 +105,7 @@ void main()
         tf_ray_direction = direction;
         tf_segment_end = vec2(hit.position);
 
-        if (u_segment_index == 31u)
+        if (u_pass_index == 31u)
         {
             tf_alive = 0u;
             tf_num_paths = a_num_paths + 1u;

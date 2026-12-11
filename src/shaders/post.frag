@@ -9,21 +9,9 @@ uniform uint u_num_samples;
 out vec4 frag_color;
 
 
-// ACES tone mapping curve from Krzysztof Narkowicz
-// https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve/
-vec3 ACES_tone_map(vec3 color)
-{
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return clamp((color * (a * color + b)) / (color * (c * color + d) + e), 0.0, 1.0);
-}
-
 // Khronos PBR neutral tone mapper from https://modelviewer.dev/examples/tone-mapping
 // This should preserve well the hue of bright colors
-vec3 PBR_neutral_tone_map(vec3 color)
+vec3 tone_map(vec3 color)
 {
     const float start_compression = 0.8 - 0.04;
     const float desaturation = 0.15;
@@ -44,19 +32,6 @@ vec3 PBR_neutral_tone_map(vec3 color)
 
     float g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
     return mix(color, new_peak * vec3(1.0, 1.0, 1.0), g);
-}
-
-vec3 tone_map(vec3 color)
-{
-#if 0
-    return ACES_tone_map(color);
-#elif 1
-    return PBR_neutral_tone_map(color);
-#elif 0
-    return color / (1.0 + color);
-#else
-    return clamp(color, 0.0, 1.0);
-#endif
 }
 
 vec3 sample_count_color(float sample_count)
